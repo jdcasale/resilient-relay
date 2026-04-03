@@ -1,0 +1,113 @@
+syntax = "proto3";
+
+package resilient_relay.raft;
+
+// =============================================================================
+// RAFT RPC Messages
+//
+// These wrap openraft types as bytes to keep the proto simple and allow
+// backward-compatible changes to openraft internals.
+// =============================================================================
+
+message VoteRequest {
+    bytes payload = 1;
+}
+
+message VoteResponse {
+    bytes payload = 1;
+}
+
+message AppendEntriesRequest {
+    bytes payload = 1;
+}
+
+message AppendEntriesResponse {
+    bytes payload = 1;
+}
+
+message InstallSnapshotRequest {
+    bytes payload = 1;
+}
+
+message InstallSnapshotResponse {
+    bytes payload = 1;
+}
+
+// Forward enqueue request (client write forwarded to leader)
+message ForwardEnqueueRequest {
+    bytes payload = 1;  // Serialized RelayMessage
+}
+
+message ForwardEnqueueResponse {
+    bool success = 1;
+    bool duplicate = 2;
+    bool queue_full = 3;
+    uint64 sequence_id = 4;  // Set if success
+    string error = 5;        // Set if error
+}
+
+// Batch forward enqueue request (multiple client writes forwarded to leader)
+message ForwardEnqueueBatchRequest {
+    repeated bytes payloads = 1;  // Serialized RelayMessages
+}
+
+message ForwardEnqueueBatchItemResult {
+    bool success = 1;
+    bool duplicate = 2;
+    bool queue_full = 3;
+    uint64 sequence_id = 4;  // Set if success
+    string error = 5;        // Set if error
+}
+
+message ForwardEnqueueBatchResponse {
+    repeated ForwardEnqueueBatchItemResult results = 1;
+}
+
+// Get node status request (for cluster initialization probing)
+message GetStatusRequest {}
+
+message GetStatusResponse {
+    uint64 node_id = 1;
+    uint64 current_term = 2;
+    bool is_leader = 3;
+    bool has_membership = 4;  // True if node has a committed cluster membership
+    repeated uint64 voter_ids = 5;  // Current voter IDs if has_membership
+}
+
+// Join cluster request (new node requesting to join an existing cluster)
+message JoinClusterRequest {
+    uint64 node_id = 1;       // New node's unique ID
+    string rpc_addr = 2;      // New node's RPC address for cluster communication
+}
+
+message JoinClusterResponse {
+    bool success = 1;
+    string error = 2;         // Error message if not successful
+    bool is_leader = 3;       // If false, caller should retry with leader_addr
+    string leader_addr = 4;   // Leader's address if this node isn't the leader
+}
+
+// RAFT RPC service for consensus communication between nodes
+service RaftService {
+    // Leader election voting
+    rpc Vote(VoteRequest) returns (VoteResponse);
+
+    // Log replication
+    rpc AppendEntries(AppendEntriesRequest) returns (AppendEntriesResponse);
+
+    // Snapshot installation for lagging followers
+    rpc InstallSnapshot(InstallSnapshotRequest) returns (InstallSnapshotResponse);
+
+    // Forward client write to leader
+    rpc ForwardEnqueue(ForwardEnqueueRequest) returns (ForwardEnqueueResponse);
+
+    // Forward batch of client writes to leader (more efficient than individual forwards)
+    rpc ForwardEnqueueBatch(ForwardEnqueueBatchRequest) returns (ForwardEnqueueBatchResponse);
+
+    // Get node status (for cluster initialization probing)
+    rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
+
+    // Request to join an existing cluster as a new learner
+    // The new node sends this to any peer; if not leader, it will redirect
+    rpc JoinCluster(JoinClusterRequest) returns (JoinClusterResponse);
+}

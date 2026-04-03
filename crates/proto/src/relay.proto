@@ -1,0 +1,285 @@
+syntax = "proto3";
+
+package resilient_relay;
+
+import "google/protobuf/any.proto";
+import "google/protobuf/timestamp.proto";
+
+// =============================================================================
+// Core Message Types
+// =============================================================================
+
+// RelayMessage - the message to be relayed to the remote service
+message RelayMessage {
+    // Type URL of the wrapped message (e.g., "type.googleapis.com/my.package.MyMessage")
+    string type_url = 1;
+
+    // The actual message wrapped in Any for type preservation
+    google.protobuf.Any payload = 2;
+
+    // When the message was originally received
+    google.protobuf.Timestamp received_at = 3;
+
+    // Source environment identifier (e.g., "prod-east-1", "staging")
+    string source_environment = 4;
+
+    // Content hash for deduplication (SHA-256 of type_url + payload bytes)
+    bytes content_hash = 5;
+
+    // Originating host identifier
+    string source_host = 6;
+}
+
+// QueuedMessage - message in the relay queue with metadata
+message QueuedMessage {
+    // Monotonically increasing sequence ID within the queue
+    uint64 sequence_id = 1;
+
+    // The message to relay
+    RelayMessage message = 2;
+
+    // Number of relay attempts
+    uint32 retry_count = 3;
+
+    // Last relay attempt timestamp
+    google.protobuf.Timestamp last_attempt = 4;
+
+    // Last error message if failed
+    string last_error = 5;
+}
+
+// DeadLetterEntry - message that exceeded retry limit
+message DeadLetterEntry {
+    // The failed message
+    QueuedMessage message = 1;
+
+    // When it was moved to dead-letter
+    google.protobuf.Timestamp dead_lettered_at = 2;
+
+    // Reason for dead-lettering
+    string reason = 3;
+}
+
+// =============================================================================
+// Relay Service (remote gRPC target)
+// =============================================================================
+
+// Request to relay a single message
+message RelayRequest {
+    RelayMessage message = 1;
+}
+
+// Response from relay
+message RelayResponse {
+    bool success = 1;
+    string error_message = 2;
+}
+
+// Message with sequence ID for exactly-once delivery
+message SequencedMessage {
+    // Monotonically increasing sequence ID (assigned by RAFT state machine)
+    uint64 sequence_id = 1;
+    // The message to relay
+    RelayMessage message = 2;
+}
+
+// Request to relay multiple messages in a batch
+message BatchRelayRequest {
+    // Legacy: messages without sequence IDs (deprecated, for backward compat)
+    repeated RelayMessage messages = 1;
+    // Sequenced messages for exactly-once delivery
+    repeated SequencedMessage sequenced_messages = 2;
+}
+
+// Result for a single message in a batch
+message BatchRelayResult {
+    // Index of the message in the request (for correlation)
+    uint32 index = 1;
+    bool success = 2;
+    string error_message = 3;
+}
+
+// Response from batch relay
+message BatchRelayResponse {
+    // Overall success (true if all messages succeeded)
+    bool all_success = 1;
+    // Individual results (only populated if some failed)
+    repeated BatchRelayResult results = 2;
+    // Count of successful messages
+    uint32 success_count = 3;
+    // Count of failed messages
+    uint32 failure_count = 4;
+    // Highest sequence ID successfully processed (for sliding window dedup)
+    // Receiver processes in order; this is the high water mark
+    uint64 success_up_to_sequence = 5;
+    // Count of messages skipped as duplicates (seq <= receiver's high water mark)
+    uint32 duplicate_count = 6;
+}
+
+// The remote service that receives relayed messages
+service RelayTarget {
+    rpc Relay(RelayRequest) returns (RelayResponse);
+    rpc BatchRelay(BatchRelayRequest) returns (BatchRelayResponse);
+}
+
+// =============================================================================
+// Admin/Monitoring Service
+// =============================================================================
+
+message QueueStatsRequest {}
+
+message QueueStatsResponse {
+    uint64 pending_count = 1;
+    uint64 dead_letter_count = 2;
+    uint64 total_relayed = 3;
+    uint64 total_deduplicated = 4;
+    string current_leader = 5;
+}
+
+message DeadLetterListRequest {
+    uint32 limit = 1;
+    uint64 offset = 2;
+}
+
+message DeadLetterListResponse {
+    repeated DeadLetterEntry entries = 1;
+    uint64 total = 2;
+}
+
+message RetryDeadLetterRequest {
+    // Retry specific message by content hash
+    bytes content_hash = 1;
+    // Or retry all dead-lettered messages
+    bool retry_all = 2;
+}
+
+message RetryDeadLetterResponse {
+    uint32 retried_count = 1;
+}
+
+service RelayAdmin {
+    rpc GetQueueStats(QueueStatsRequest) returns (QueueStatsResponse);
+    rpc ListDeadLetters(DeadLetterListRequest) returns (DeadLetterListResponse);
+    rpc RetryDeadLetters(RetryDeadLetterRequest) returns (RetryDeadLetterResponse);
+}
+
+// =============================================================================
+// Verification Service (for exactly-once delivery verification)
+// =============================================================================
+
+// Request to report an expected message to the verification sink
+message ExpectationRequest {
+    // The sequence ID assigned by the RAFT state machine
+    uint64 sequence_id = 1;
+    // Expected content hash (blake3) of the message
+    bytes expected_hash = 2;
+    // Source host that generated this expectation
+    string source_host = 3;
+    // Timestamp when the expectation was generated
+    google.protobuf.Timestamp created_at = 4;
+}
+
+// Response from reporting an expectation
+message ExpectationResponse {
+    bool accepted = 1;
+    string error_message = 2;
+}
+
+// Batch of expectations for efficiency
+message BatchExpectationRequest {
+    repeated ExpectationRequest expectations = 1;
+}
+
+message BatchExpectationResponse {
+    bool all_accepted = 1;
+    uint32 accepted_count = 2;
+    uint32 rejected_count = 3;
+    string error_message = 4;
+}
+
+// Service for verification sink to receive expectations and relay messages
+service VerificationService {
+    // Report a single expected message (for random/non-deterministic messages)
+    rpc ReportExpectation(ExpectationRequest) returns (ExpectationResponse);
+    // Report a batch of expectations
+    rpc BatchReportExpectation(BatchExpectationRequest) returns (BatchExpectationResponse);
+}
+
+// =============================================================================
+// Verification Status API (HTTP responses)
+// =============================================================================
+
+// Overall verification status
+message VerificationStatus {
+    // Health status: 0=failed, 1=degraded, 2=healthy
+    int32 status = 1;
+    string status_name = 2;
+    // Statistics
+    uint64 total_received = 3;
+    uint64 unique_messages = 4;
+    uint64 duplicates = 5;
+    uint64 missing_suspected = 6;
+    uint64 missing_confirmed = 7;
+    uint64 hash_mismatches = 8;
+    // Sequence tracking
+    uint64 high_water_mark = 9;
+    uint64 oldest_pending_gap = 10;
+    // Uptime
+    uint64 uptime_seconds = 11;
+}
+
+// =============================================================================
+// Test Message Type (for testing)
+// =============================================================================
+
+message TestMessage {
+    string id = 1;
+    string content = 2;
+    int64 sequence = 3;
+    google.protobuf.Timestamp created_at = 4;
+}
+
+// =============================================================================
+// Message Injection Service (for verification-driven testing)
+// =============================================================================
+
+// A message to be injected into a source for relay.
+// The verification sink generates these and sends them to all sources.
+message InjectedMessage {
+    // Batch ID this message belongs to (for tracking)
+    uint64 batch_id = 1;
+    // Sequence within the batch
+    uint64 batch_sequence = 2;
+    // The actual message content (already serialized TestMessage)
+    bytes payload = 3;
+    // Pre-computed content hash
+    bytes content_hash = 4;
+    // Type URL for the payload
+    string type_url = 5;
+}
+
+// Request to inject a batch of messages into a source.
+message InjectBatchRequest {
+    // Batch ID for correlation
+    uint64 batch_id = 1;
+    // Messages to inject
+    repeated InjectedMessage messages = 2;
+}
+
+// Response from batch injection.
+message InjectBatchResponse {
+    // Whether all messages were accepted
+    bool success = 1;
+    // Number of messages accepted
+    uint32 accepted_count = 2;
+    // Error message if any
+    string error_message = 3;
+}
+
+// Service for sources to receive messages from the verification sink.
+// This allows the verification sink to be the single source of truth
+// for what messages should be relayed.
+service MessageInjectionService {
+    // Inject a batch of messages into the source for relay.
+    rpc InjectBatch(InjectBatchRequest) returns (InjectBatchResponse);
+}
