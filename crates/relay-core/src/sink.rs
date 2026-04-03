@@ -140,20 +140,22 @@ pub trait RelaySink: Send + Sync + 'static {
         }
     }
 
-    /// Send a batch of sequenced messages for exactly-once delivery.
+    /// Transactional batch relay for exactly-once delivery.
     ///
-    /// The receiver uses sliding window dedup: messages with sequence_id <= high_water_mark
-    /// are considered duplicates and skipped. The response includes success_up_to_sequence
-    /// indicating the highest sequence successfully processed.
+    /// Uses sequence-range-based transaction IDs to ensure exactly-once semantics:
+    /// - Returns `Committed` on success
+    /// - Returns `AlreadyCommitted` for idempotent retries (same range)
+    /// - Returns `ConflictDetected` for partial overlaps (DO NOT RETRY)
     ///
-    /// Default implementation falls back to non-sequenced batch relay.
-    async fn relay_batch_sequenced(
+    /// Default implementation returns `NotSupported` error.
+    async fn transactional_relay(
         &self,
         messages: Vec<SequencedMessage>,
-    ) -> Result<BatchRelayResult, SinkError> {
-        // Default: strip sequence IDs and use regular batch relay
-        let plain_messages: Vec<RelayMessage> = messages.into_iter().map(|m| m.message).collect();
-        self.relay_batch(plain_messages).await
+    ) -> Result<crate::sink_txn::CommitResult, SinkError> {
+        let _ = messages;
+        Err(SinkError::NotSupported(
+            "transactional_relay not supported by this sink".to_string(),
+        ))
     }
 
     /// Returns the name/endpoint of this sink for logging.
@@ -355,19 +357,29 @@ impl RelaySink for GrpcSink {
         }
     }
 
-    async fn relay_batch_sequenced(
+    fn name(&self) -> &str {
+        &self.config.endpoint
+    }
+
+    async fn transactional_relay(
         &self,
         messages: Vec<SequencedMessage>,
-    ) -> Result<BatchRelayResult, SinkError> {
+    ) -> Result<crate::sink_txn::CommitResult, SinkError> {
+        use crate::sink_txn::{CommitResult, TransactionId};
+        use resilient_relay_proto::relay::TransactionStatus;
+
         if messages.is_empty() {
-            return Ok(BatchRelayResult::all_success(0));
+            return Ok(CommitResult::Committed { message_count: 0 });
         }
+
+        let txn_id = TransactionId::from_messages(&messages)
+            .ok_or_else(|| SinkError::SendFailed("empty message batch".to_string()))?;
 
         let start = std::time::Instant::now();
         let mut client = self.get_client().await?;
 
         // Convert to proto SequencedMessage
-        let sequenced_messages: Vec<resilient_relay_proto::relay::SequencedMessage> = messages
+        let proto_messages: Vec<resilient_relay_proto::relay::SequencedMessage> = messages
             .into_iter()
             .map(|m| resilient_relay_proto::relay::SequencedMessage {
                 sequence_id: m.sequence_id,
@@ -375,9 +387,10 @@ impl RelaySink for GrpcSink {
             })
             .collect();
 
-        let proto_request = resilient_relay_proto::relay::BatchRelayRequest {
-            messages: vec![], // Empty - using sequenced path
-            sequenced_messages,
+        let proto_request = resilient_relay_proto::relay::TransactionalBatchRequest {
+            start_seq: txn_id.start_seq,
+            end_seq: txn_id.end_seq,
+            messages: proto_messages,
         };
 
         // Build the request with optional auth token
@@ -389,43 +402,56 @@ impl RelaySink for GrpcSink {
             request.metadata_mut().insert("authorization", auth_value);
         }
 
-        match client.batch_relay(request).await {
+        match client.transactional_batch_relay(request).await {
             Ok(response) => {
                 let duration = start.elapsed();
                 let resp = response.into_inner();
 
-                // Record duration histogram
-                metrics::histogram!("sink_batch_relay_duration_seconds").record(duration.as_secs_f64());
-                metrics::counter!("sink_batch_relay_total").increment(1);
-                metrics::counter!("sink_batch_messages_total").increment(resp.success_count as u64);
+                metrics::histogram!("sink_txn_relay_duration_seconds").record(duration.as_secs_f64());
 
-                if resp.duplicate_count > 0 {
-                    metrics::counter!("sink_batch_duplicates_total").increment(resp.duplicate_count as u64);
-                }
-                if resp.failure_count > 0 {
-                    metrics::counter!("sink_batch_failures_total").increment(resp.failure_count as u64);
-                }
+                let status = TransactionStatus::try_from(resp.status)
+                    .unwrap_or(TransactionStatus::Unspecified);
 
-                Ok(BatchRelayResult::with_sequence(
-                    resp.success_count,
-                    resp.failure_count,
-                    resp.success_up_to_sequence,
-                    resp.duplicate_count,
-                ))
+                match status {
+                    TransactionStatus::TransactionCommitted => {
+                        metrics::counter!("sink_txn_relay_committed_total").increment(1);
+                        Ok(CommitResult::Committed {
+                            message_count: resp.message_count as u64,
+                        })
+                    }
+                    TransactionStatus::TransactionAlreadyCommitted => {
+                        metrics::counter!("sink_txn_relay_already_committed_total").increment(1);
+                        Ok(CommitResult::AlreadyCommitted)
+                    }
+                    TransactionStatus::TransactionConflict => {
+                        metrics::counter!("sink_txn_relay_conflict_total").increment(1);
+                        let conflicting = resp
+                            .conflicting_ranges
+                            .into_iter()
+                            .map(|r| TransactionId::new(r.start_seq, r.end_seq))
+                            .collect();
+                        Ok(CommitResult::ConflictDetected {
+                            reason: resp.message,
+                            conflicting_ranges: conflicting,
+                        })
+                    }
+                    TransactionStatus::TransactionRejected | TransactionStatus::Unspecified => {
+                        metrics::counter!("sink_txn_relay_rejected_total").increment(1);
+                        Ok(CommitResult::Rejected {
+                            reason: resp.message,
+                        })
+                    }
+                }
             }
             Err(status) => {
                 let duration = start.elapsed();
-                metrics::histogram!("sink_batch_relay_duration_seconds").record(duration.as_secs_f64());
+                metrics::histogram!("sink_txn_relay_duration_seconds").record(duration.as_secs_f64());
+                metrics::counter!("sink_txn_relay_errors_total").increment(1);
                 // Clear the cached client on error
                 *self.client.lock().await = None;
-                metrics::counter!("sink_batch_relay_errors_total").increment(1);
                 Err(SinkError::SendFailed(status.message().to_string()))
             }
         }
-    }
-
-    fn name(&self) -> &str {
-        &self.config.endpoint
     }
 
     async fn is_healthy(&self) -> bool {
@@ -565,35 +591,36 @@ impl RelaySink for MockSink {
         }
     }
 
-    async fn relay_batch_sequenced(
+    async fn transactional_relay(
         &self,
         messages: Vec<SequencedMessage>,
-    ) -> Result<BatchRelayResult, SinkError> {
+    ) -> Result<crate::sink_txn::CommitResult, SinkError> {
+        use crate::sink_txn::CommitResult;
+
         let mode = self.failure_mode.lock().await.clone();
-        let count = messages.len() as u32;
-        let max_seq = messages.iter().map(|m| m.sequence_id).max().unwrap_or(0);
+        let count = messages.len() as u64;
 
         match mode {
             MockFailureMode::None => {
                 let plain_messages: Vec<RelayMessage> = messages.into_iter().map(|m| m.message).collect();
                 self.messages.lock().await.extend(plain_messages);
-                self.success_count.fetch_add(count as u64, Ordering::SeqCst);
-                Ok(BatchRelayResult::with_sequence(count, 0, max_seq, 0))
+                self.success_count.fetch_add(count, Ordering::SeqCst);
+                Ok(CommitResult::Committed { message_count: count })
             }
             MockFailureMode::Timeout => {
-                self.fail_count.fetch_add(count as u64, Ordering::SeqCst);
+                self.fail_count.fetch_add(count, Ordering::SeqCst);
                 Err(SinkError::Timeout)
             }
             MockFailureMode::ConnectionError => {
-                self.fail_count.fetch_add(count as u64, Ordering::SeqCst);
+                self.fail_count.fetch_add(count, Ordering::SeqCst);
                 Err(SinkError::ConnectionFailed("mock connection reset".to_string()))
             }
             MockFailureMode::Rejected(reason) => {
-                self.fail_count.fetch_add(count as u64, Ordering::SeqCst);
+                self.fail_count.fetch_add(count, Ordering::SeqCst);
                 Err(SinkError::Rejected(reason))
             }
             MockFailureMode::SendFailed => {
-                self.fail_count.fetch_add(count as u64, Ordering::SeqCst);
+                self.fail_count.fetch_add(count, Ordering::SeqCst);
                 Err(SinkError::SendFailed("mock failure".to_string()))
             }
         }

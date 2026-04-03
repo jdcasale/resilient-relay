@@ -51,6 +51,9 @@ pub enum SinkError {
 
     #[error("Sink closed")]
     Closed,
+
+    #[error("Operation not supported: {0}")]
+    NotSupported(String),
 }
 
 impl SinkError {
@@ -67,6 +70,9 @@ impl SinkError {
         match self {
             // Explicit rejection - sink told us it failed, safe to retry
             SinkError::Rejected(_) => false,
+
+            // Not supported is not ambiguous - we know it didn't process
+            SinkError::NotSupported(_) => false,
 
             // Ambiguous - request may have been processed
             SinkError::Timeout => true,
