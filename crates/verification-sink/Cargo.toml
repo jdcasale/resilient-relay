@@ -1,0 +1,60 @@
+[package]
+name = "verification-sink"
+version = "0.1.0"
+edition = "2021"
+description = "Verification sink for exactly-once delivery validation"
+
+[[bin]]
+name = "verification-sink"
+path = "src/main.rs"
+
+[dependencies]
+# gRPC
+tonic = "0.12"
+tonic-health = "0.12"
+prost = "0.13"
+prost-types = "0.13"
+
+# Async runtime
+tokio = { version = "1", features = ["full"] }
+tokio-stream = "0.1"
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+bincode = "1"
+
+# Hashing
+sha2 = "0.10"
+hex = "0.4"
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# CLI
+clap = { version = "4", features = ["derive"] }
+
+# HTTP server
+actix-web = "4"
+actix-rt = "2"
+
+# Metrics
+metrics = "0.24"
+metrics-exporter-prometheus = "0.16"
+
+# Utilities
+chrono = "0.4"
+parking_lot = "0.12"
+bytes = "1"
+thiserror = "2"
+anyhow = "1"
+rand = "0.9"
+
+# HTTP client
+reqwest = { version = "0.12", features = ["json"] }
+
+# Proto definitions
+resilient-relay-proto = { path = "../proto" }
+resilient-relay-core = { path = "../relay-core" }
