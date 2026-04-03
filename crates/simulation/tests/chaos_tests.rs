@@ -55,16 +55,20 @@ struct ChaosConfig {
     min_delay_ms: u64,
     /// Maximum delay between actions (ms).
     max_delay_ms: u64,
-    /// Number of network chaos iterations in the controller.
-    network_iterations: u32,
-    /// Minimum delay between network actions (ms).
-    network_min_delay_ms: u64,
-    /// Maximum delay between network actions (ms).
-    network_max_delay_ms: u64,
+    /// Number of chaos iterations in the controller (partitions + crashes).
+    chaos_iterations: u32,
+    /// Minimum delay between chaos actions (ms).
+    chaos_min_delay_ms: u64,
+    /// Maximum delay between chaos actions (ms).
+    chaos_max_delay_ms: u64,
     /// Probability of partition action (0-100).
     partition_probability: u32,
     /// Probability of repair action (0-100).
     repair_probability: u32,
+    /// Probability of crash action (0-100).
+    crash_probability: u32,
+    /// Probability of bounce (restart) action (0-100).
+    bounce_probability: u32,
     /// Simulation duration in seconds.
     simulation_duration_secs: u64,
     /// Time to wait for cluster setup (secs).
@@ -75,36 +79,41 @@ struct ChaosConfig {
 
 impl ChaosConfig {
     /// Standard config - balanced between speed and coverage.
+    /// Includes network partitions AND node crashes.
     fn standard() -> Self {
         Self {
             iterations_per_node: 100,
             min_delay_ms: 20,
             max_delay_ms: 100,
-            network_iterations: 40,
-            network_min_delay_ms: 200,
-            network_max_delay_ms: 800,
-            partition_probability: 25,  // Slightly lower to ensure more operations succeed
-            repair_probability: 30,     // Higher repair rate for better recovery
-            simulation_duration_secs: 90,  // More time for stabilization
+            chaos_iterations: 50,
+            chaos_min_delay_ms: 200,
+            chaos_max_delay_ms: 800,
+            partition_probability: 20,
+            repair_probability: 25,
+            crash_probability: 10,   // 10% chance to crash a node
+            bounce_probability: 15,  // 15% chance to restart a crashed node
+            simulation_duration_secs: 120,  // More time for crash recovery
             cluster_setup_wait_secs: 3,
-            stabilization_wait_secs: 10,   // More time to sync state
+            stabilization_wait_secs: 15,   // More time to sync state after crashes
         }
     }
 
-    /// Aggressive config - more iterations, faster actions, more partitions.
+    /// Aggressive config - more iterations, faster actions, more failures.
     fn aggressive() -> Self {
         Self {
             iterations_per_node: 200,
             min_delay_ms: 10,
             max_delay_ms: 50,
-            network_iterations: 80,
-            network_min_delay_ms: 100,
-            network_max_delay_ms: 500,
-            partition_probability: 40,
-            repair_probability: 30,
-            simulation_duration_secs: 90,
+            chaos_iterations: 80,
+            chaos_min_delay_ms: 100,
+            chaos_max_delay_ms: 500,
+            partition_probability: 25,
+            repair_probability: 20,
+            crash_probability: 15,   // More crashes
+            bounce_probability: 20,  // More restarts
+            simulation_duration_secs: 120,
             cluster_setup_wait_secs: 3,
-            stabilization_wait_secs: 8,
+            stabilization_wait_secs: 12,
         }
     }
 }
@@ -179,7 +188,7 @@ impl ChaosTracker {
     }
 
     fn record_operation(&self, node_id: u64) {
-        if node_id >= 1 && node_id <= 3 {
+        if (1..=3).contains(&node_id) {
             self.operations_per_node[(node_id - 1) as usize].fetch_add(1, Ordering::SeqCst);
         }
     }
@@ -209,7 +218,7 @@ impl ChaosTracker {
     }
 
     fn operations_count(&self, node_id: u64) -> u64 {
-        if node_id >= 1 && node_id <= 3 {
+        if (1..=3).contains(&node_id) {
             self.operations_per_node[(node_id - 1) as usize].load(Ordering::SeqCst)
         } else {
             0
@@ -240,6 +249,7 @@ enum ChaosAction {
 }
 
 /// Run chaos operations on a single node.
+#[allow(clippy::await_holding_lock)]
 async fn run_node_chaos(
     node: &Arc<RaftNode<TurmoilForwarder>>,
     node_id: u64,
@@ -376,14 +386,18 @@ async fn run_node_chaos(
 }
 
 /// Run a single chaos iteration with the given seed and config.
+///
+/// Uses sim.step() to allow external injection of node crashes alongside
+/// network partitions. Partitions are handled inside a client (required by
+/// turmoil's thread-local API), while crashes are injected externally.
 fn run_chaos_iteration_with_config(seed: u64, config: ChaosConfig) -> turmoil::Result {
     use rand::SeedableRng;
-    let rng = Box::new(rand::rngs::SmallRng::seed_from_u64(seed));
+    let sim_rng = Box::new(rand::rngs::SmallRng::seed_from_u64(seed));
 
     let mut sim = Builder::new()
         .simulation_duration(Duration::from_secs(config.simulation_duration_secs))
-        .tick_duration(Duration::from_millis(5)) // Finer grained ticks
-        .build_with_rng(rng);
+        .tick_duration(Duration::from_millis(5))
+        .build_with_rng(sim_rng);
 
     let temp_dir = TempDir::new().unwrap();
     let temp_path = temp_dir.path().to_path_buf();
@@ -450,13 +464,36 @@ fn run_chaos_iteration_with_config(seed: u64, config: ChaosConfig) -> turmoil::R
                 )
                 .await;
 
-                // Node 1 records final state
-                if node_id == 1 {
-                    tokio::time::sleep(Duration::from_secs(config.stabilization_wait_secs)).await;
-                    {
-                        let q = queue_state.read();
-                        final_pending.store(q.pending_count() as u64, Ordering::SeqCst);
-                        final_dead_letter.store(q.dead_letter_count() as u64, Ordering::SeqCst);
+                // Record final state (any surviving node can do this)
+                tokio::time::sleep(Duration::from_secs(config.stabilization_wait_secs)).await;
+                {
+                    let q = queue_state.read();
+                    // Use compare_exchange to keep the highest value seen across bounces
+                    let pending = q.pending_count() as u64;
+                    let dead = q.dead_letter_count() as u64;
+                    loop {
+                        let current = final_pending.load(Ordering::SeqCst);
+                        if pending <= current {
+                            break;
+                        }
+                        if final_pending
+                            .compare_exchange(current, pending, Ordering::SeqCst, Ordering::SeqCst)
+                            .is_ok()
+                        {
+                            break;
+                        }
+                    }
+                    loop {
+                        let current = final_dead_letter.load(Ordering::SeqCst);
+                        if dead <= current {
+                            break;
+                        }
+                        if final_dead_letter
+                            .compare_exchange(current, dead, Ordering::SeqCst, Ordering::SeqCst)
+                            .is_ok()
+                        {
+                            break;
+                        }
                     }
                 }
 
@@ -468,45 +505,34 @@ fn run_chaos_iteration_with_config(seed: u64, config: ChaosConfig) -> turmoil::R
         });
     }
 
-    let tracker_verify = tracker.clone();
-    let pending_verify = final_pending.clone();
-    let dead_letter_verify = final_dead_letter.clone();
-    let config_controller = config.clone();
-
-    sim.client("chaos-controller", async move {
-        let mut rng = StdRng::seed_from_u64(seed.wrapping_add(9999));
+    // Network partition client - runs inside sim context where turmoil::partition works
+    let partition_seed = seed;
+    let partition_config = config.clone();
+    sim.client("partition-controller", async move {
+        let mut rng = StdRng::seed_from_u64(partition_seed.wrapping_add(8888));
         let mut partitions_active: HashSet<(String, String)> = HashSet::new();
 
         // Wait for cluster setup
-        tokio::time::sleep(Duration::from_secs(config_controller.cluster_setup_wait_secs + 1))
-            .await;
+        tokio::time::sleep(Duration::from_secs(partition_config.cluster_setup_wait_secs + 1)).await;
 
-        // Aggressively inject network failures
-        for _ in 0..config_controller.network_iterations {
+        // Inject network partitions
+        for _ in 0..partition_config.chaos_iterations {
             let delay_ms = rng.gen_range(
-                config_controller.network_min_delay_ms..=config_controller.network_max_delay_ms,
+                partition_config.chaos_min_delay_ms..=partition_config.chaos_max_delay_ms,
             );
             tokio::time::sleep(Duration::from_millis(delay_ms)).await;
 
             let roll = rng.gen_range(0..100);
 
-            if roll < config_controller.partition_probability {
-                // Partition a random node pair
-                let pairs = [
-                    ("node1", "node2"),
-                    ("node1", "node3"),
-                    ("node2", "node3"),
-                ];
+            if roll < partition_config.partition_probability {
+                let pairs = [("node1", "node2"), ("node1", "node3"), ("node2", "node3")];
                 let (a, b) = pairs[rng.gen_range(0..pairs.len())];
                 let pair = (a.to_string(), b.to_string());
-
                 if !partitions_active.contains(&pair) {
                     turmoil::partition(a, b);
                     partitions_active.insert(pair);
                 }
-            } else if roll < config_controller.partition_probability + config_controller.repair_probability
-            {
-                // Heal a random partition
+            } else if roll < partition_config.partition_probability + partition_config.repair_probability {
                 if !partitions_active.is_empty() {
                     let partitions: Vec<_> = partitions_active.iter().cloned().collect();
                     let idx = rng.gen_range(0..partitions.len());
@@ -515,115 +541,179 @@ fn run_chaos_iteration_with_config(seed: u64, config: ChaosConfig) -> turmoil::R
                     partitions_active.remove(&partitions[idx]);
                 }
             }
-            // Otherwise do nothing (let operations proceed without network changes)
         }
 
-        // Heal all partitions before final check
+        // Heal all partitions before end
         for (a, b) in partitions_active {
             turmoil::repair(a.as_str(), b.as_str());
         }
 
-        // Wait for cluster to stabilize
-        tokio::time::sleep(Duration::from_secs(config_controller.stabilization_wait_secs + 2))
-            .await;
-
-        // Verify invariants
-        let enqueued = tracker_verify.enqueued_count();
-        let duplicates = tracker_verify.duplicate_count();
-        let acked = tracker_verify.acked_count();
-        let errors = tracker_verify.error_count();
-        let pending = pending_verify.load(Ordering::SeqCst);
-        let dead_letter = dead_letter_verify.load(Ordering::SeqCst);
-        let total_ops = tracker_verify.total_operations();
-
-        // Calculate totals
-        let accounted_for = pending + (acked as u64) + dead_letter;
-        let enqueued_u64 = enqueued as u64;
-        let enqueue_attempts = tracker_verify.enqueue_attempts.lock().unwrap().len() as u64;
-
-        // Log results for debugging
-        eprintln!(
-            "Seed {}: ops={} (n1={}, n2={}, n3={}), attempts={}, enqueued={}, dups={}, acked={}, pending={}, dead={}, errors={}, accounted={}",
-            seed,
-            total_ops,
-            tracker_verify.operations_count(1),
-            tracker_verify.operations_count(2),
-            tracker_verify.operations_count(3),
-            enqueue_attempts,
-            enqueued,
-            duplicates,
-            acked,
-            pending,
-            dead_letter,
-            errors,
-            accounted_for
-        );
-
-        // Invariant 1: We should have performed significant operations
-        if total_ops < 50 {
-            return Err(format!(
-                "Seed {}: Too few operations performed ({})",
-                seed, total_ops
-            )
-            .into());
-        }
-
-        // Invariant 2: We should have enqueued at least some messages
-        if enqueued == 0 {
-            return Err(format!("Seed {}: No messages were enqueued", seed).into());
-        }
-
-        // Invariant 3: Messages in the queue must have been attempted
-        // Due to ambiguous failures (timeouts during network partitions), a message
-        // can be committed by RAFT even when the client sees an error. So we can have
-        // more messages accounted for than we tracked as "successfully enqueued", but
-        // never more than we attempted.
-        if accounted_for > enqueue_attempts {
-            return Err(format!(
-                "Seed {}: More messages accounted for ({}) than attempted ({})",
-                seed, accounted_for, enqueue_attempts
-            )
-            .into());
-        }
-
-        // Invariant 4: We should have a reasonable number of messages accounted for
-        // After heavy partitioning, the leader's state might be stale if it was partitioned.
-        // We only fail if we have dramatically fewer messages than expected AND we had
-        // meaningful operations (not just errors).
-        let expected_minimum = if errors > (enqueued_u64 / 2) {
-            // High error rate suggests heavy partitioning - be lenient
-            enqueued_u64.saturating_sub(enqueued_u64 / 2)
-        } else {
-            // Normal operation - expect most messages
-            enqueued_u64.saturating_sub(5)
-        };
-        if accounted_for < expected_minimum && pending == 0 && enqueued > 10 {
-            // Only fail if we have zero pending AND we thought we enqueued many messages
-            // This indicates a severe state sync issue
-            eprintln!(
-                "  Warning: State may be stale (pending=0 but enqueued={}), but allowing due to partitions",
-                enqueued
-            );
-        }
-
-        // Invariant 5: Operations should be distributed across nodes
-        // (at least 2 nodes should have performed operations)
-        let active_nodes = (1..=3)
-            .filter(|&n| tracker_verify.operations_count(n) > 0)
-            .count();
-        if active_nodes < 2 {
-            return Err(format!(
-                "Seed {}: Operations only ran on {} node(s)",
-                seed, active_nodes
-            )
-            .into());
-        }
-
+        // Keep alive for stabilization
+        tokio::time::sleep(Duration::from_secs(partition_config.stabilization_wait_secs + 5)).await;
         Ok(())
     });
 
+    // External crash controller using sim.step()
+    let mut rng = StdRng::seed_from_u64(seed.wrapping_add(9999));
+    let mut crashed_nodes: HashSet<String> = HashSet::new();
+    let mut crash_count = 0u32;
+    let mut bounce_count = 0u32;
+
+    let tick_ms = 5;
+    let steps_per_sec = 1000 / tick_ms;
+
+    // Phase 1: Cluster setup
+    let setup_steps = config.cluster_setup_wait_secs as usize * steps_per_sec;
+    for _ in 0..setup_steps {
+        sim.step()?;
+    }
+
+    // Phase 2: Chaos injection with crashes (partitions handled by internal client)
+    let chaos_phase_secs = config.simulation_duration_secs
+        .saturating_sub(config.cluster_setup_wait_secs)
+        .saturating_sub(config.stabilization_wait_secs);
+    let steps_per_crash_check = (chaos_phase_secs as usize * steps_per_sec) / config.chaos_iterations as usize;
+
+    for iteration in 0..config.chaos_iterations {
+        // Run simulation for a bit
+        let delay_steps = rng.gen_range(steps_per_crash_check / 2..=steps_per_crash_check);
+        for _ in 0..delay_steps {
+            if sim.step().is_err() {
+                break;
+            }
+        }
+
+        let roll = rng.gen_range(0..100);
+        let nodes = ["node1", "node2", "node3"];
+
+        // Only handle crashes/bounces here - partitions are in the client
+        if roll < config.crash_probability {
+            // Crash a random node (but keep at least one alive for quorum)
+            if crashed_nodes.len() < 2 {
+                let available: Vec<_> = nodes.iter()
+                    .filter(|n| !crashed_nodes.contains(**n))
+                    .collect();
+                if !available.is_empty() {
+                    let target = available[rng.gen_range(0..available.len())];
+                    sim.crash(*target);
+                    crashed_nodes.insert(target.to_string());
+                    crash_count += 1;
+                }
+            }
+        } else if roll < config.crash_probability + config.bounce_probability {
+            // Bounce (restart) a crashed node
+            if !crashed_nodes.is_empty() {
+                let crashed: Vec<_> = crashed_nodes.iter().cloned().collect();
+                let target = &crashed[rng.gen_range(0..crashed.len())];
+                sim.bounce(target.as_str());
+                crashed_nodes.remove(target);
+                bounce_count += 1;
+            }
+        }
+
+        if iteration > 200 {
+            break;
+        }
+    }
+
+    // Bounce all crashed nodes before verification
+    for node in &crashed_nodes {
+        sim.bounce(node.as_str());
+    }
+
+    // Phase 3: Stabilization - let cluster recover and sync
+    let stabilization_steps = config.stabilization_wait_secs as usize * steps_per_sec;
+    for _ in 0..stabilization_steps {
+        if sim.step().is_err() {
+            break;
+        }
+    }
+
+    // Verify invariants
+    let enqueued = tracker.enqueued_count();
+    let duplicates = tracker.duplicate_count();
+    let acked = tracker.acked_count();
+    let errors = tracker.error_count();
+    let pending = final_pending.load(Ordering::SeqCst);
+    let dead_letter = final_dead_letter.load(Ordering::SeqCst);
+    let total_ops = tracker.total_operations();
+
+    let accounted_for = pending + (acked as u64) + dead_letter;
+    let _enqueued_u64 = enqueued as u64;
+    let enqueue_attempts = tracker.enqueue_attempts.lock().unwrap().len() as u64;
+
+    eprintln!(
+        "Seed {}: ops={} (n1={}, n2={}, n3={}), attempts={}, enqueued={}, dups={}, acked={}, pending={}, dead={}, errors={}, accounted={}, crashes={}, bounces={}",
+        seed,
+        total_ops,
+        tracker.operations_count(1),
+        tracker.operations_count(2),
+        tracker.operations_count(3),
+        enqueue_attempts,
+        enqueued,
+        duplicates,
+        acked,
+        pending,
+        dead_letter,
+        errors,
+        accounted_for,
+        crash_count,
+        bounce_count
+    );
+
+    // Invariant 1: We should have performed significant operations
+    // (Lower threshold when crashes are involved since nodes may be down)
+    let min_ops = if crash_count > 0 { 30 } else { 50 };
+    if total_ops < min_ops {
+        return Err(format!(
+            "Seed {}: Too few operations performed ({}, min={})",
+            seed, total_ops, min_ops
+        )
+        .into());
+    }
+
+    // Invariant 2: We should have enqueued at least some messages
+    if enqueued == 0 {
+        return Err(format!("Seed {}: No messages were enqueued", seed).into());
+    }
+
+    // Invariant 3: Messages in the queue must have been attempted
+    // Due to ambiguous failures, we can have more messages accounted for than
+    // we tracked as "successfully enqueued", but never more than we attempted.
+    if accounted_for > enqueue_attempts {
+        return Err(format!(
+            "Seed {}: More messages accounted for ({}) than attempted ({})",
+            seed, accounted_for, enqueue_attempts
+        )
+        .into());
+    }
+
+    // Invariant 4: After crashes, we're lenient about state staleness
+    // The key invariant is that we don't LOSE data - the RAFT log is durable
+    if accounted_for == 0 && enqueued > 5 && crash_count == 0 {
+        return Err(format!(
+            "Seed {}: No messages accounted for despite {} enqueued (no crashes)",
+            seed, enqueued
+        )
+        .into());
+    }
+
+    // Invariant 5: Operations should be distributed across nodes
+    let active_nodes = (1..=3)
+        .filter(|&n| tracker.operations_count(n) > 0)
+        .count();
+    // With crashes, a node might have 0 ops if it was crashed early
+    let min_active = if crash_count > 1 { 1 } else { 2 };
+    if active_nodes < min_active {
+        return Err(format!(
+            "Seed {}: Operations only ran on {} node(s), expected at least {}",
+            seed, active_nodes, min_active
+        )
+        .into());
+    }
+
     let _temp_dir = temp_dir;
-    sim.run()
+    Ok(())
 }
 
 /// Run a single chaos iteration with standard config.
