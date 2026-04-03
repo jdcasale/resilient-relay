@@ -36,9 +36,10 @@ struct DedupEntry {
 ///
 /// Messages progress through states as they are processed by the leader.
 /// This enables exactly-once delivery even during leader failover.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum MessageState {
     /// Message is waiting to be processed.
+    #[default]
     Pending,
 
     /// Message is actively being delivered by a leader.
@@ -68,11 +69,6 @@ pub enum MessageState {
     },
 }
 
-impl Default for MessageState {
-    fn default() -> Self {
-        MessageState::Pending
-    }
-}
 
 /// Serializable queued message for RAFT storage.
 #[derive(Debug, Clone, Serialize, Deserialize)]

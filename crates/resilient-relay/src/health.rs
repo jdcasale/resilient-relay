@@ -223,6 +223,7 @@ pub struct ProfileQuery {
     pub seconds: u64,
     /// Output format: "flamegraph" (SVG) or "proto" (pprof protobuf)
     #[serde(default = "default_profile_format")]
+    #[allow(dead_code)]
     pub format: String,
 }
 
@@ -585,6 +586,7 @@ async fn clear_dedup_cache_handler(state: web::Data<HealthState>) -> HttpRespons
 /// Start the health check HTTP server.
 ///
 /// This runs in the background and serves health check endpoints.
+#[allow(dead_code)]
 pub async fn serve_health(addr: SocketAddr, node: Arc<RaftNode>) -> Result<(), std::io::Error> {
     serve_health_with_eligibility(addr, node, None).await
 }

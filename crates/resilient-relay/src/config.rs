@@ -410,9 +410,10 @@ fn default_shared_seed() -> u64 {
 }
 
 /// Rate mode for message generation.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RateModeConfig {
+    #[default]
     Constant,
     Periodic {
         #[serde(default = "default_period_secs")]
@@ -420,12 +421,6 @@ pub enum RateModeConfig {
         #[serde(default = "default_amplitude_rps")]
         amplitude_rps: f64,
     },
-}
-
-impl Default for RateModeConfig {
-    fn default() -> Self {
-        RateModeConfig::Constant
-    }
 }
 
 fn default_period_secs() -> f64 {
@@ -631,6 +626,7 @@ impl Config {
 
 /// Configuration errors.
 #[derive(Debug)]
+#[allow(dead_code, clippy::enum_variant_names)]
 pub enum ConfigError {
     ReadError(PathBuf, std::io::Error),
     ParseError(PathBuf, serde_yaml::Error),
@@ -654,3 +650,209 @@ impl std::fmt::Display for ConfigError {
 }
 
 impl std::error::Error for ConfigError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use tempfile::NamedTempFile;
+
+    #[test]
+    fn test_minimal_config() {
+        let yaml = r#"
+node_id: 1
+"#;
+        let mut file = NamedTempFile::new().unwrap();
+        file.write_all(yaml.as_bytes()).unwrap();
+
+        let config = Config::load_from(file.path()).unwrap();
+        assert_eq!(config.node_id, Some(1));
+        assert_eq!(config.local_buffer.max_messages, 10_000_000);
+        assert_eq!(config.raft_queue.max_pending_bytes, 512 * 1024 * 1024);
+        assert_eq!(config.sink.target, "http://localhost:8080");
+    }
+
+    #[test]
+    fn test_config_without_node_id() {
+        let yaml = r#"
+raft:
+  addr: "0.0.0.0:9000"
+"#;
+        let mut file = NamedTempFile::new().unwrap();
+        file.write_all(yaml.as_bytes()).unwrap();
+
+        let config = Config::load_from(file.path()).unwrap();
+        assert_eq!(config.node_id, None);
+    }
+
+    #[test]
+    fn test_full_config() {
+        let yaml = r#"
+node_id: 2
+
+raft:
+  addr: "0.0.0.0:9001"
+  advertise: "http://relay-1.relay:9001"
+  peers:
+    - id: 1
+      addr: "http://relay-0.relay:9000"
+
+local_buffer:
+  max_messages: 50000
+  drain_interval_ms: 10
+  drain_batch_size: 1000
+
+raft_queue:
+  max_pending_bytes: 1073741824
+  max_retries: 5
+
+sink:
+  target: "http://upstream:8080"
+  adaptive_batching: true
+  max_batch_count: 500
+
+source:
+  environment: "prod-east-1"
+  source_type: injection
+
+data_dir: "/var/lib/relay"
+log_level: "debug"
+"#;
+        let mut file = NamedTempFile::new().unwrap();
+        file.write_all(yaml.as_bytes()).unwrap();
+
+        let config = Config::load_from(file.path()).unwrap();
+
+        assert_eq!(config.node_id, Some(2));
+        assert_eq!(config.local_buffer.max_messages, 50000);
+        assert_eq!(config.local_buffer.drain_interval_ms, 10);
+        assert_eq!(config.raft_queue.max_pending_bytes, 1073741824);
+        assert_eq!(config.raft_queue.max_retries, 5);
+        assert_eq!(config.sink.target, "http://upstream:8080");
+        assert!(config.sink.adaptive_batching);
+        assert_eq!(config.sink.max_batch_count, 500);
+        assert!(matches!(config.source.producer, SourceProducer::Injection));
+    }
+
+    #[test]
+    fn test_to_relay_service_config() {
+        let yaml = r#"
+node_id: 1
+
+local_buffer:
+  max_messages: 20000
+  drain_interval_ms: 10
+
+sink:
+  adaptive_batching: true
+  max_batch_count: 500
+
+source:
+  environment: "test"
+  source_type: injection
+"#;
+        let mut file = NamedTempFile::new().unwrap();
+        file.write_all(yaml.as_bytes()).unwrap();
+
+        let config = Config::load_from(file.path()).unwrap();
+        let relay_config = config.to_relay_service_config();
+
+        assert_eq!(relay_config.source_environment, "test");
+        assert_eq!(relay_config.local_buffer_max_messages, 20000);
+        assert!(relay_config.adaptive_batching);
+        assert_eq!(relay_config.max_batch_count, 500);
+    }
+
+    #[test]
+    fn test_source_injection_mode() {
+        let yaml = r#"
+node_id: 1
+
+source:
+  source_type: injection
+"#;
+        let mut file = NamedTempFile::new().unwrap();
+        file.write_all(yaml.as_bytes()).unwrap();
+
+        let config = Config::load_from(file.path()).unwrap();
+        assert!(matches!(config.source.producer, SourceProducer::Injection));
+    }
+
+    #[test]
+    fn test_source_rate_mode_constant() {
+        let yaml = r#"
+node_id: 1
+
+source:
+  source_type: test
+  mean_rps: 5000.0
+  mode:
+    type: constant
+"#;
+        let mut file = NamedTempFile::new().unwrap();
+        file.write_all(yaml.as_bytes()).unwrap();
+
+        let config = Config::load_from(file.path()).unwrap();
+        match &config.source.producer {
+            SourceProducer::Test { mean_rps, mode, .. } => {
+                assert_eq!(*mean_rps, 5000.0);
+                assert!(matches!(mode, RateModeConfig::Constant));
+            }
+            _ => panic!("Expected Test producer"),
+        }
+    }
+
+    #[test]
+    fn test_source_rate_mode_periodic() {
+        let yaml = r#"
+node_id: 1
+
+source:
+  source_type: test
+  mean_rps: 10000.0
+  mode:
+    type: periodic
+    period_secs: 120.0
+    amplitude_rps: 3000.0
+"#;
+        let mut file = NamedTempFile::new().unwrap();
+        file.write_all(yaml.as_bytes()).unwrap();
+
+        let config = Config::load_from(file.path()).unwrap();
+        match &config.source.producer {
+            SourceProducer::Test { mean_rps, mode, .. } => {
+                assert_eq!(*mean_rps, 10000.0);
+                match mode {
+                    RateModeConfig::Periodic { period_secs, amplitude_rps } => {
+                        assert_eq!(*period_secs, 120.0);
+                        assert_eq!(*amplitude_rps, 3000.0);
+                    }
+                    _ => panic!("Expected Periodic mode"),
+                }
+            }
+            _ => panic!("Expected Test producer"),
+        }
+    }
+
+    #[test]
+    fn test_source_rate_mode_defaults() {
+        let yaml = r#"
+node_id: 1
+
+source:
+  source_type: test
+  mean_rps: 8000.0
+"#;
+        let mut file = NamedTempFile::new().unwrap();
+        file.write_all(yaml.as_bytes()).unwrap();
+
+        let config = Config::load_from(file.path()).unwrap();
+        match &config.source.producer {
+            SourceProducer::Test { mean_rps, mode, .. } => {
+                assert_eq!(*mean_rps, 8000.0);
+                assert!(matches!(mode, RateModeConfig::Constant));
+            }
+            _ => panic!("Expected Test producer"),
+        }
+    }
+}

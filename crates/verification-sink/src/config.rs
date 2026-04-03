@@ -1,4 +1,9 @@
 //! Configuration for the verification sink.
+//!
+//! Note: This configuration module is prepared for future file-based config
+//! loading. Currently the service uses environment-based configuration.
+
+#![allow(dead_code)]
 
 use serde::Deserialize;
 use std::net::SocketAddr;

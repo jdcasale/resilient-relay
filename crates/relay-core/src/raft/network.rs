@@ -137,7 +137,7 @@ impl Forwarder for GrpcForwarder {
         // Serialize all messages
         let payloads: Result<Vec<Vec<u8>>, _> = messages
             .iter()
-            .map(|m| bincode::serialize(m))
+            .map(bincode::serialize)
             .collect();
         let payloads = payloads
             .map_err(|e| ForwardError::Network(format!("serialization error: {}", e)))?;

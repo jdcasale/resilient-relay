@@ -31,6 +31,7 @@ pub enum HealthStatus {
 }
 
 impl HealthStatus {
+    #[allow(dead_code)]
     pub fn name(&self) -> &'static str {
         match self {
             HealthStatus::Failed => "failed",

@@ -186,8 +186,8 @@ mod tests {
         let hash1 = ContentHash::compute("a", b"1");
         let hash2 = ContentHash::compute("b", b"2");
 
-        // Hashes should be comparable
-        let _ = hash1 < hash2 || hash1 > hash2 || hash1 == hash2;
+        // Hashes should be comparable (verify Ord trait works)
+        assert!(hash1.cmp(&hash2).is_le() || hash1.cmp(&hash2).is_gt());
     }
 
     #[test]

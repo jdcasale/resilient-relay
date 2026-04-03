@@ -16,6 +16,10 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_stream::Stream;
 
+/// Shared receiver type for source channels, allowing one-time subscription.
+type SharedSourceReceiver =
+    Arc<parking_lot::Mutex<Option<mpsc::Receiver<Result<SourceMessage, SourceError>>>>>;
+
 /// A message received from a source, ready for relay.
 ///
 /// The `content_hash` is the unique identifier used for deduplication across hosts.
@@ -136,9 +140,10 @@ impl MessageSizeDistribution {
 }
 
 /// Rate mode for message generation.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub enum RateMode {
     /// Constant rate at mean_rps.
+    #[default]
     Constant,
     /// Sine wave variation around mean_rps.
     Periodic {
@@ -147,12 +152,6 @@ pub enum RateMode {
         /// Amplitude of variation in RPS.
         amplitude_rps: f64,
     },
-}
-
-impl Default for RateMode {
-    fn default() -> Self {
-        RateMode::Constant
-    }
 }
 
 impl RateMode {
@@ -221,32 +220,6 @@ impl Default for TestSourceConfig {
             deterministic_rate: 0.99, // 99% deterministic, 1% per-host unique
             shared_seed: 0xDEADBEEF,
         }
-    }
-}
-
-/// Calculate batch parameters for a target RPS.
-///
-/// To achieve high throughput without timer overhead, we batch messages:
-/// - For low RPS (<= 1000), send 1 message per tick with appropriate interval
-/// - For high RPS (> 1000), send multiple messages per 1ms tick
-///
-/// Returns (messages_per_tick, tick_interval)
-fn calculate_batch_params(target_rps: f64) -> (u32, Duration) {
-    const MIN_TICK_MS: u64 = 1; // Minimum reliable timer resolution
-
-    if target_rps <= 0.0 {
-        return (1, Duration::from_millis(MIN_TICK_MS));
-    }
-
-    let interval_ms = 1000.0 / target_rps;
-
-    if interval_ms >= MIN_TICK_MS as f64 {
-        // Low RPS: 1 message per tick, variable interval
-        (1, Duration::from_secs_f64(interval_ms / 1000.0))
-    } else {
-        // High RPS: multiple messages per 1ms tick
-        let msgs_per_tick = (target_rps / 1000.0).ceil() as u32;
-        (msgs_per_tick.max(1), Duration::from_millis(MIN_TICK_MS))
     }
 }
 
@@ -392,7 +365,7 @@ impl MessageSource for TestSource {
                 }
 
                 // Yield periodically to avoid starving other tasks
-                if epoch_count % 100 == 0 {
+                if epoch_count.is_multiple_of(100) {
                     tokio::task::yield_now().await;
                 }
             }
@@ -563,7 +536,7 @@ fn generate_sized_payload(seq: u64, target_size: usize, deterministic: bool, hos
 pub struct ManualSource {
     name: String,
     tx: mpsc::Sender<Result<SourceMessage, SourceError>>,
-    rx: Arc<parking_lot::Mutex<Option<mpsc::Receiver<Result<SourceMessage, SourceError>>>>>,
+    rx: SharedSourceReceiver,
 }
 
 impl ManualSource {
@@ -623,7 +596,7 @@ impl MessageSource for ManualSource {
 pub struct InjectionSource {
     name: String,
     tx: mpsc::Sender<Result<SourceMessage, SourceError>>,
-    rx: Arc<parking_lot::Mutex<Option<mpsc::Receiver<Result<SourceMessage, SourceError>>>>>,
+    rx: SharedSourceReceiver,
 }
 
 impl InjectionSource {

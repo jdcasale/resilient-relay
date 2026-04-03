@@ -619,7 +619,7 @@ impl<F: Forwarder> RaftNode<F> {
     pub async fn is_raft_running(&self) -> bool {
         // Try to read RAFT state - this will fail if the core is dead
         self.raft
-            .with_raft_state(|state| state.vote_ref().clone())
+            .with_raft_state(|state| *state.vote_ref())
             .await
             .is_ok()
     }

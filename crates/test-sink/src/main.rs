@@ -4,7 +4,10 @@
 
 use clap::Parser;
 use resilient_relay_proto::relay::relay_target_server::{RelayTarget, RelayTargetServer};
-use resilient_relay_proto::relay::{BatchRelayRequest, BatchRelayResponse};
+use resilient_relay_proto::relay::{
+    BatchRelayRequest, BatchRelayResponse, TransactionStatus, TransactionalBatchRequest,
+    TransactionalBatchResponse,
+};
 use resilient_relay_proto::{RelayRequest, RelayResponse};
 use metrics::{counter, gauge};
 use metrics_exporter_prometheus::PrometheusBuilder;
@@ -154,6 +157,39 @@ impl RelayTarget for TestSinkService {
             failure_count: 0,
             success_up_to_sequence: max_seq,
             duplicate_count: 0,
+        }))
+    }
+
+    async fn transactional_batch_relay(
+        &self,
+        request: Request<TransactionalBatchRequest>,
+    ) -> Result<Response<TransactionalBatchResponse>, Status> {
+        let req = request.into_inner();
+        let batch_size = req.messages.len() as u64;
+
+        // Record metrics
+        counter!("sink_messages_received_total").increment(batch_size);
+        counter!("sink_txn_batch_received_total").increment(1);
+
+        let count = self.messages_received.fetch_add(batch_size, Ordering::Relaxed) + batch_size;
+        gauge!("sink_messages_total").set(count as f64);
+
+        debug!(
+            start_seq = req.start_seq,
+            end_seq = req.end_seq,
+            batch_size = batch_size,
+            "Received transactional batch"
+        );
+
+        counter!("sink_messages_success_total").increment(batch_size);
+
+        // Simple test sink always commits successfully
+        Ok(Response::new(TransactionalBatchResponse {
+            status: TransactionStatus::TransactionCommitted.into(),
+            message_count: batch_size as u32,
+            conflicting_ranges: vec![],
+            message: String::new(),
+            high_water_mark: req.end_seq,
         }))
     }
 }

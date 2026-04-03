@@ -456,13 +456,18 @@ impl DiskMessage {
         }
         let source_host = String::from_utf8(data[pos..pos + host_len].to_vec()).ok()?;
 
+        // Use buffered_at_ms as received_at - close enough for age-based forwarding.
+        // This is critical for follower drain logic which skips messages that are "too fresh".
+        let received_at = chrono::DateTime::from_timestamp_millis(buffered_at_ms as i64)
+            .unwrap_or_else(chrono::Utc::now);
+
         Some(DiskMessage {
             message: SourceMessage {
                 type_url,
                 payload,
                 content_hash,
                 source_host,
-                received_at: chrono::Utc::now(), // We don't preserve exact received_at
+                received_at,
             },
             buffered_at_ms,
         })
@@ -624,13 +629,10 @@ impl DiskBuffer {
             self.flush_writes();
 
             // Delete the oldest entry
-            for item in self.db.iterator(rocksdb::IteratorMode::Start) {
-                if let Ok((key, _)) = item {
-                    let _ = self.db.delete(&key);
-                    self.stats.record_overflow();
-                    self.approx_len.fetch_sub(1, Ordering::Relaxed);
-                    break;
-                }
+            if let Some(Ok((key, _))) = self.db.iterator(rocksdb::IteratorMode::Start).next() {
+                let _ = self.db.delete(&key);
+                self.stats.record_overflow();
+                self.approx_len.fetch_sub(1, Ordering::Relaxed);
             }
         }
 
@@ -793,20 +795,17 @@ impl DiskBuffer {
 
         // The key format is [timestamp_ms: 8 bytes][sequence: 8 bytes]
         // First key in iteration order is the oldest
-        for item in self.db.iterator(rocksdb::IteratorMode::Start) {
-            if let Ok((key, value)) = item {
-                if key.len() >= 8 {
-                    let timestamp_ms = u64::from_be_bytes(key[0..8].try_into().unwrap());
-                    // Deserialize the value to get the content hash
-                    if let Some(disk_msg) = DiskMessage::deserialize(&value) {
-                        return Some(OldestMessageInfo {
-                            received_at_ms: timestamp_ms,
-                            content_hash: disk_msg.message.content_hash,
-                        });
-                    }
+        if let Some(Ok((key, value))) = self.db.iterator(rocksdb::IteratorMode::Start).next() {
+            if key.len() >= 8 {
+                let timestamp_ms = u64::from_be_bytes(key[0..8].try_into().unwrap());
+                // Deserialize the value to get the content hash
+                if let Some(disk_msg) = DiskMessage::deserialize(&value) {
+                    return Some(OldestMessageInfo {
+                        received_at_ms: timestamp_ms,
+                        content_hash: disk_msg.message.content_hash,
+                    });
                 }
             }
-            break;
         }
         None
     }

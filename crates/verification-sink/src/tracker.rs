@@ -46,6 +46,7 @@ impl Default for TrackerConfig {
 /// State of a batch being verified.
 #[derive(Debug)]
 struct BatchState {
+    #[allow(dead_code)]
     batch_id: u64,
     /// Content hashes we expect to receive exactly once (shared messages).
     /// These are sent to all nodes, so dedup should produce exactly one copy.
@@ -62,6 +63,7 @@ struct BatchState {
     /// When all expected messages were received (if complete).
     completed_at: Option<Instant>,
     /// Number of sources the batch was sent to.
+    #[allow(dead_code)]
     sources_count: usize,
 }
 
@@ -332,7 +334,7 @@ impl Tracker {
         let mut stats = self.stats.write();
         for result in results {
             match result {
-                BatchResult::Success { duplicates, shared_received, unique_received, .. } => {
+                BatchResult::Success { duplicates, shared_received: _, unique_received, .. } => {
                     stats.batches_verified += 1;
                     stats.duplicates += duplicates;
                     stats.node_unique_received += *unique_received as u64;
@@ -569,7 +571,7 @@ impl Orchestrator {
             // Wait for this batch to be generated if not already
             while !self.tracker.generator().is_batch_generated(batch_id) {
                 // Drain generation progress
-                while let Ok(_) = gen_progress_rx.try_recv() {}
+                while gen_progress_rx.try_recv().is_ok() {}
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
 
@@ -614,7 +616,7 @@ impl Orchestrator {
             }
 
             // Drain generation progress (non-blocking)
-            while let Ok(_) = gen_progress_rx.try_recv() {}
+            while gen_progress_rx.try_recv().is_ok() {}
 
             // Progress update
             if batch_id % 10 == 0 || batch_id == total_batches - 1 {

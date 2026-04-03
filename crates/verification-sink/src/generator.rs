@@ -88,7 +88,7 @@ pub struct Generator {
 impl Generator {
     /// Create a new generator (no disk I/O).
     pub fn new(config: GeneratorConfig) -> Self {
-        let total_batches = (config.total_messages + config.batch_size as u64 - 1) / config.batch_size as u64;
+        let total_batches = config.total_messages.div_ceil(config.batch_size as u64);
 
         debug!(
             "Created generator: run_id={}, total_messages={}, batch_size={}, total_batches={}",
@@ -215,12 +215,14 @@ impl Generator {
     }
 
     /// No-op cleanup since we don't persist anything.
+    #[allow(dead_code)]
     pub fn cleanup(&self) -> Result<(), GeneratorError> {
         debug!("Cleanup called (no-op for in-memory generator)");
         Ok(())
     }
 
     /// No-op cleanup since we don't persist anything.
+    #[allow(dead_code)]
     pub fn cleanup_other_run(&self, _run_id: &str) -> Result<(), GeneratorError> {
         debug!("Cleanup other run called (no-op for in-memory generator)");
         Ok(())

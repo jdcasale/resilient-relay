@@ -41,8 +41,10 @@ impl Default for SenderConfig {
 /// Result of sending a batch to all sources.
 #[derive(Debug)]
 pub struct SendResult {
+    #[allow(dead_code)]
     pub batch_id: u64,
     pub successful_sources: Vec<String>,
+    #[allow(dead_code)]
     pub failed_sources: Vec<(String, String)>, // (endpoint, error)
 }
 
@@ -243,7 +245,7 @@ async fn send_to_source(
                 return Ok(());
             }
             // Fall through to retry logic only on failure
-            return Err(resp.error_message.into());
+            Err(resp.error_message.into())
         }
         Err(e) => {
             // Only retry on network errors, not on first attempt
@@ -252,7 +254,7 @@ async fn send_to_source(
             }
             // For retries, we'd need to rebuild - but retries are rare
             // Just return the error; the batch will be resent by orchestrator if needed
-            return Err(e.into());
+            Err(e.into())
         }
     }
 }
