@@ -37,6 +37,8 @@ pub mod queue;
 pub mod raft;
 pub mod relay;
 pub mod sink;
+pub mod sink_txn;
+pub mod sink_txn_backends;
 pub mod source;
 pub mod stats;
 
@@ -55,6 +57,10 @@ pub use relay::{RelayService, RelayServiceBuilder};
 pub use dedup::{SequenceStatus, SlidingWindowDedup, WindowedDedup};
 pub use sink::{
     BatchRelayResult, GrpcSink, GrpcSinkConfig, MockSink, RelayResult, RelaySink, SequencedMessage,
+};
+pub use sink_txn::{
+    CommitResult, CommitStatus, InMemoryTransactionLog, SinkDelegate, TransactionId,
+    TransactionLog, TransactionLogError, TransactionalSink,
 };
 pub use source::{
     ClusterInfo, ConfiguredSource, InjectionSender, InjectionSource, ManualSource,
