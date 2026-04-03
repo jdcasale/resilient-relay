@@ -16,8 +16,8 @@ The problem this is designed to solve is roughly that you have:
   - individual node failures do not interrupt service/drop messages
 - You want to be absolutely sure that you don't drop any messages ever
 - You want to be pretty sure* that you deliver all messages at most once
-  - *But not (yet) like financial-transaction sure. For this, the remote consumer needs to either be idempotent
-    or needs to implement two-phase commit. I haven't gotten around to those yet.
+  - *But not (yet) like financial-transaction sure. None of this is formally verified (including the underlying RAFT
+    implementation).
 
 
 ## Architecture

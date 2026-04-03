@@ -951,77 +951,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
-name = "resilient-relay-core"
-version = "0.1.1"
-dependencies = [
- "anyhow",
- "async-trait",
- "bincode",
- "blake3",
- "bytes",
- "chrono",
- "resilient-relay-proto",
- "futures",
- "metrics",
- "metrics-helper-macros",
- "openraft",
- "parking_lot",
- "prost",
- "prost-types",
- "rand 0.8.5",
- "rocksdb",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.17",
- "tokio",
- "tokio-stream",
- "tonic",
- "tracing",
- "zstd",
-]
-
-[[package]]
-name = "resilient-relay-proto"
-version = "0.1.1"
-dependencies = [
- "prost",
- "prost-types",
- "serde",
- "tonic",
- "tonic-build",
-]
-
-[[package]]
-name = "resilient-relay-simulation"
-version = "0.1.1"
-dependencies = [
- "anyhow",
- "async-trait",
- "bincode",
- "chrono",
- "resilient-relay-core",
- "resilient-relay-proto",
- "hex",
- "http-body-util",
- "hyper",
- "hyper-util",
- "openraft",
- "parking_lot",
- "prost",
- "prost-types",
- "rand 0.8.5",
- "serde",
- "tempfile",
- "tokio",
- "tonic",
- "tower 0.5.2",
- "tracing",
- "tracing-subscriber",
- "turmoil",
-]
-
-[[package]]
 name = "either"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2610,13 +2539,13 @@ dependencies = [
  "bytes",
  "chrono",
  "clap",
- "resilient-relay-core",
- "resilient-relay-proto",
  "metrics",
  "metrics-exporter-prometheus",
  "metrics-process",
  "rand 0.8.5",
  "reqwest",
+ "resilient-relay-core",
+ "resilient-relay-proto",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -2628,6 +2557,77 @@ dependencies = [
  "tonic",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "resilient-relay-core"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "bincode",
+ "blake3",
+ "bytes",
+ "chrono",
+ "futures",
+ "metrics",
+ "metrics-helper-macros",
+ "openraft",
+ "parking_lot",
+ "prost",
+ "prost-types",
+ "rand 0.8.5",
+ "resilient-relay-proto",
+ "rocksdb",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.17",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tracing",
+ "zstd",
+]
+
+[[package]]
+name = "resilient-relay-proto"
+version = "0.1.1"
+dependencies = [
+ "prost",
+ "prost-types",
+ "serde",
+ "tonic",
+ "tonic-build",
+]
+
+[[package]]
+name = "resilient-relay-simulation"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "bincode",
+ "chrono",
+ "hex",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "openraft",
+ "parking_lot",
+ "prost",
+ "prost-types",
+ "rand 0.8.5",
+ "resilient-relay-core",
+ "resilient-relay-proto",
+ "serde",
+ "tempfile",
+ "tokio",
+ "tonic",
+ "tower 0.5.2",
+ "tracing",
+ "tracing-subscriber",
+ "turmoil",
 ]
 
 [[package]]
@@ -3146,11 +3146,11 @@ name = "test-sink"
 version = "0.1.0"
 dependencies = [
  "clap",
- "resilient-relay-proto",
  "metrics",
  "metrics-exporter-prometheus",
  "prost",
  "prost-types",
+ "resilient-relay-proto",
  "tokio",
  "tonic",
  "tonic-health",
@@ -3719,8 +3719,6 @@ dependencies = [
  "bytes",
  "chrono",
  "clap",
- "resilient-relay-core",
- "resilient-relay-proto",
  "hex",
  "metrics",
  "metrics-exporter-prometheus",
@@ -3729,6 +3727,8 @@ dependencies = [
  "prost-types",
  "rand 0.9.2",
  "reqwest",
+ "resilient-relay-core",
+ "resilient-relay-proto",
  "serde",
  "serde_json",
  "serde_yaml",
