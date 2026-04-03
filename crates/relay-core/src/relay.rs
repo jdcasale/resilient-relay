@@ -493,11 +493,14 @@ impl<S: MessageSource, K: RelaySink, F: Forwarder> RelayService<S, K, F> {
 
     /// Drain buffer as a follower.
     ///
-    /// Followers use timestamp-based comparison to determine if the leader has caught up:
-    /// 1. Peek a batch of messages without removing them
-    /// 2. Compare the newest message timestamp with the leader's last_seen_timestamp
-    /// 3. If leader has caught up (last_seen >= batch_newest), dequeue and forward non-duplicates
-    /// 4. If leader is behind, sleep and wait
+    /// Followers use age-based forwarding to avoid storming the leader with duplicates:
+    /// 1. Peek a batch of messages from the local buffer
+    /// 2. If the oldest message is too young, wait (give leader time to commit)
+    /// 3. Once messages have aged, drain and filter out already-committed messages
+    /// 4. Forward remaining messages (including node-unique ones) to RAFT
+    ///
+    /// This ensures node-unique messages get forwarded while avoiding redundant
+    /// forwards for messages the leader will commit from its own buffer.
     async fn drain_as_follower(&self) {
         // Peek a batch of messages without removing them
         const FOLLOWER_BATCH_SIZE: usize = 10_000;
@@ -507,34 +510,28 @@ impl<S: MessageSource, K: RelaySink, F: Forwarder> RelayService<S, K, F> {
             return;
         }
 
-        let batch_newest_ts = match peeked.newest_timestamp_ms {
-            Some(ts) => ts,
-            None => return, // No timestamp info, skip
-        };
+        // Age-based forwarding: only process messages older than this threshold.
+        // This gives the leader time to commit common messages from its own buffer,
+        // while ensuring node-unique messages eventually get forwarded.
+        // The threshold is configurable (set to 0 for tests with simulated time).
+        let forward_lag_secs = self.config.follower_forward_lag_secs;
+        let now = chrono::Utc::now();
+        let oldest_msg = &peeked.messages[0]; // FIFO - first message is oldest
+        let oldest_age_secs = (now - oldest_msg.received_at).num_seconds();
 
-        // Get the leader's last_seen_timestamp from the state machine
-        let leader_last_seen = {
-            let queue_state = self.node.queue_state();
-            let queue = queue_state.read();
-            queue.last_seen_timestamp_ms()
-        };
-
-        // Compare timestamps to determine if leader has caught up to our batch
-        if batch_newest_ts > leader_last_seen {
-            // Leader hasn't caught up yet - sleep and wait
+        if oldest_age_secs < forward_lag_secs {
+            // Messages are too fresh - wait for them to age
             debug!(
-                "Follower ahead of leader (batch_newest={}, leader_last_seen={}), sleeping",
-                batch_newest_ts, leader_last_seen
+                "Follower waiting for messages to age ({} secs < {} threshold)",
+                oldest_age_secs, forward_lag_secs
             );
-            counter!("relay_follower_ahead_sleep_total").increment(1);
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             return;
         }
 
-        // Leader has caught up - we can dequeue this batch
         debug!(
-            "Leader caught up (batch_newest={}, leader_last_seen={}), dequeuing batch of {}",
-            batch_newest_ts, leader_last_seen, peeked.messages.len()
+            "Follower processing batch of {} messages (oldest age: {}s)",
+            peeked.messages.len(),
+            oldest_age_secs
         );
 
         // Now actually drain the messages (we've already peeked, so we know the count)
@@ -783,97 +780,90 @@ impl<S: MessageSource, K: RelaySink, F: Forwarder> RelayService<S, K, F> {
         // Start timing for batch sizing tracker
         let relay_start = Instant::now();
 
-        // Send entire batch in a single RPC (go-back-n style)
-        let batch_result = self.sink.relay_batch_sequenced(sequenced_messages).await;
+        // Send batch using transactional relay for exactly-once semantics
+        let commit_result = self.sink.transactional_relay(sequenced_messages).await;
 
         // Record latency/throughput for adaptive batch sizing
         let relay_duration = relay_start.elapsed();
         self.batch_tracker.record_transfer(batch_bytes, relay_duration);
 
-        match batch_result {
-            Ok(result) => {
-                // Go-back-n: ack everything up to success_up_to_sequence
-                if let Some(success_seq) = result.success_up_to_sequence {
-                    // Ack all messages with seq <= success_seq
-                    let to_ack: Vec<u64> = seq_ids
-                        .iter()
-                        .copied()
-                        .filter(|&seq| seq <= success_seq)
-                        .collect();
-
-                    if !to_ack.is_empty() {
-                        let ack_count = to_ack.len();
-                        match self.node.ack_batch(to_ack).await {
-                            Ok(_) => {
-                                self.stats
-                                    .messages_relayed
-                                    .fetch_add(ack_count as u64, Ordering::Relaxed);
-                                counter!(names::RELAY_MESSAGES_RELAYED_TOTAL).increment(ack_count as u64);
-                                debug!(
-                                    "Batch acked {} messages up to seq {} ({} bytes in {:?})",
-                                    ack_count, success_seq, batch_bytes, relay_duration
-                                );
-                            }
-                            Err(e) => {
-                                error!("Failed to batch ack {} messages: {}", ack_count, e);
-                            }
-                        }
-                    }
-
-                    // Messages after success_seq will be retried on next consume cycle
-                    // (they're still in the queue since we only peeked)
-                    if result.failure_count > 0 {
+        match commit_result {
+            Ok(crate::sink_txn::CommitResult::Committed { message_count }) => {
+                // Transaction committed - ack all messages in the batch
+                let ack_count = seq_ids.len();
+                match self.node.ack_batch(seq_ids).await {
+                    Ok(_) => {
+                        self.stats
+                            .messages_relayed
+                            .fetch_add(ack_count as u64, Ordering::Relaxed);
+                        counter!(names::RELAY_MESSAGES_RELAYED_TOTAL).increment(ack_count as u64);
                         debug!(
-                            "Batch had {} failures after seq {}, will retry",
-                            result.failure_count, success_seq
+                            "Transaction committed: {} messages ({} bytes in {:?})",
+                            message_count, batch_bytes, relay_duration
                         );
                     }
-                } else {
-                    // No sequence tracking - fall back to acking by success count
-                    // Ack the first success_count messages (assumes in-order processing)
-                    let to_ack: Vec<u64> = seq_ids
-                        .into_iter()
-                        .take(result.success_count as usize)
-                        .collect();
-
-                    if !to_ack.is_empty() {
-                        let ack_count = to_ack.len();
-                        match self.node.ack_batch(to_ack).await {
-                            Ok(_) => {
-                                self.stats
-                                    .messages_relayed
-                                    .fetch_add(ack_count as u64, Ordering::Relaxed);
-                                counter!(names::RELAY_MESSAGES_RELAYED_TOTAL).increment(ack_count as u64);
-                                debug!(
-                                    "Batch acked {} messages ({} bytes in {:?})",
-                                    ack_count, batch_bytes, relay_duration
-                                );
-                            }
-                            Err(e) => {
-                                error!("Failed to batch ack {} messages: {}", ack_count, e);
-                            }
-                        }
+                    Err(e) => {
+                        error!("Failed to ack {} committed messages: {}", ack_count, e);
                     }
                 }
-
-                // Track duplicates (already processed by receiver)
-                if result.duplicate_count > 0 {
-                    counter!(names::RELAY_MESSAGES_DEDUPLICATED_TOTAL).increment(result.duplicate_count as u64);
-                    debug!("Batch had {} duplicates (already processed)", result.duplicate_count);
+            }
+            Ok(crate::sink_txn::CommitResult::AlreadyCommitted) => {
+                // Idempotent retry - transaction was already committed
+                // Ack all messages (they were delivered in a previous attempt)
+                let ack_count = seq_ids.len();
+                counter!(names::RELAY_MESSAGES_DEDUPLICATED_TOTAL).increment(ack_count as u64);
+                match self.node.ack_batch(seq_ids).await {
+                    Ok(_) => {
+                        self.stats
+                            .messages_relayed
+                            .fetch_add(ack_count as u64, Ordering::Relaxed);
+                        debug!(
+                            "Transaction already committed (idempotent): {} messages",
+                            ack_count
+                        );
+                    }
+                    Err(e) => {
+                        error!("Failed to ack {} already-committed messages: {}", ack_count, e);
+                    }
                 }
             }
+            Ok(crate::sink_txn::CommitResult::ConflictDetected { reason, conflicting_ranges }) => {
+                // Conflict - this is a serious error indicating batching mismatch
+                // DO NOT RETRY - the messages may have been partially delivered
+                // This requires manual intervention
+                error!(
+                    "TRANSACTION CONFLICT: {} - conflicting ranges: {:?}. \
+                     This indicates a batching logic mismatch. Manual intervention required.",
+                    reason, conflicting_ranges
+                );
+                self.stats.relay_failures.fetch_add(batch_size as u64, Ordering::Relaxed);
+                counter!(names::RELAY_FAILURES_TOTAL).increment(batch_size as u64);
+                counter!("relay_transaction_conflicts_total").increment(1);
+                // Note: messages remain in queue but retrying will hit the same conflict
+                // TODO: dead-letter these messages or alert operator
+            }
+            Ok(crate::sink_txn::CommitResult::Rejected { reason }) => {
+                // Rejected - validation or other failure, safe to retry
+                warn!(
+                    "Transaction rejected ({} messages): {} - will retry",
+                    batch_size, reason
+                );
+                self.stats.relay_failures.fetch_add(batch_size as u64, Ordering::Relaxed);
+                counter!(names::RELAY_FAILURES_TOTAL).increment(batch_size as u64);
+            }
             Err(e) => {
-                // Entire batch failed - will be retried on next consume cycle
+                // Transport error - will retry on next consume cycle
                 self.stats.relay_failures.fetch_add(batch_size as u64, Ordering::Relaxed);
                 counter!(names::RELAY_FAILURES_TOTAL).increment(batch_size as u64);
 
                 if e.is_ambiguous() {
-                    // Ambiguous failure on batch - this is tricky
-                    // We don't know which messages succeeded, so we can't safely ack any
-                    // The messages will be retried, and the receiver's dedup will handle it
+                    // Ambiguous failure - don't know if sink received the batch
+                    // The transactional semantics will handle this on retry:
+                    // - If committed: returns AlreadyCommitted
+                    // - If not committed: commits normally
                     counter!(names::RELAY_AMBIGUOUS_FAILURES_TOTAL).increment(1);
                     warn!(
-                        "Ambiguous batch failure ({} messages): {} - will retry with dedup",
+                        "Ambiguous batch failure ({} messages): {} - will retry (txn semantics handle dedup)",
                         batch_size, e
                     );
                 } else {
@@ -882,65 +872,6 @@ impl<S: MessageSource, K: RelaySink, F: Forwarder> RelayService<S, K, F> {
                         batch_size, e
                     );
                 }
-            }
-        }
-    }
-
-    /// Handle a sink error by routing based on whether it's ambiguous.
-    async fn handle_sink_error(&self, seq: u64, error: crate::errors::SinkError) {
-        self.stats.relay_failures.fetch_add(1, Ordering::Relaxed);
-        counter!(names::RELAY_FAILURES_TOTAL).increment(1);
-
-        if error.is_ambiguous() {
-            // Ambiguous failure - force dead-letter immediately
-            counter!(names::RELAY_AMBIGUOUS_FAILURES_TOTAL).increment(1);
-            match self
-                .node
-                .force_dead_letter(seq, format!("ambiguous: {}", error))
-                .await
-            {
-                Ok(response) => match response {
-                    Response::DeadLettered => {
-                        counter!(names::RELAY_MESSAGES_DEAD_LETTERED_TOTAL).increment(1);
-                        warn!(
-                            "Message {} force dead-lettered due to ambiguous failure: {}",
-                            seq, error
-                        );
-                    }
-                    _ => {
-                        warn!(
-                            "Unexpected force_dead_letter response for {}: {:?}",
-                            seq, response
-                        );
-                    }
-                },
-                Err(e) => {
-                    error!("Failed to force dead-letter message {}: {}", seq, e);
-                }
-            }
-        } else {
-            // Explicit rejection - retry normally
-            self.handle_explicit_failure(seq, error.to_string()).await;
-        }
-    }
-
-    /// Handle an explicit relay failure (sink explicitly rejected the message).
-    async fn handle_explicit_failure(&self, seq: u64, error: String) {
-        match self.node.nack(seq, error.clone()).await {
-            Ok(response) => match response {
-                Response::DeadLettered => {
-                    counter!(names::RELAY_MESSAGES_DEAD_LETTERED_TOTAL).increment(1);
-                    warn!("Message {} dead-lettered after max retries: {}", seq, error);
-                }
-                Response::Ok => {
-                    debug!("Message {} will be retried: {}", seq, error);
-                }
-                _ => {
-                    warn!("Unexpected nack response for {}: {:?}", seq, response);
-                }
-            },
-            Err(e) => {
-                error!("Failed to nack message {}: {}", seq, e);
             }
         }
     }
@@ -978,14 +909,6 @@ impl<S: MessageSource, K: RelaySink, F: Forwarder> RelayService<S, K, F> {
             }
         }
     }
-}
-
-/// Internal enum to track failure types during batch processing.
-enum FailureKind {
-    /// Explicit rejection from the sink (can be retried).
-    Explicit(String),
-    /// Network/transport error (may be ambiguous).
-    SinkError(crate::errors::SinkError),
 }
 
 /// Builder for creating a RelayService.

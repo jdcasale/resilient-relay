@@ -227,6 +227,11 @@ pub struct RelayServiceConfig {
     pub max_batch_bytes: usize,
     pub max_batch_count: usize,
     pub adaptive_batching: bool,
+
+    /// How long followers wait before forwarding messages to the leader (seconds).
+    /// This gives the leader time to commit common messages from its own buffer.
+    /// Set to 0 for testing with simulated time.
+    pub follower_forward_lag_secs: i64,
 }
 
 impl RelayServiceConfig {
@@ -253,6 +258,8 @@ impl RelayServiceConfig {
             max_batch_bytes: sink.max_batch_bytes,
             max_batch_count: sink.max_batch_count,
             adaptive_batching: sink.adaptive_batching,
+            // Default 3 seconds for production
+            follower_forward_lag_secs: 3,
         }
     }
 }
