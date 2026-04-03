@@ -116,10 +116,61 @@ message BatchRelayResponse {
     uint32 duplicate_count = 6;
 }
 
+// =============================================================================
+// Transactional Batch Relay (for exactly-once delivery)
+// =============================================================================
+
+// Request to commit a batch of sequenced messages transactionally.
+// The transaction is identified by (start_seq, end_seq) range.
+message TransactionalBatchRequest {
+    // First sequence number in this batch (inclusive)
+    uint64 start_seq = 1;
+    // Last sequence number in this batch (inclusive)
+    uint64 end_seq = 2;
+    // Messages to commit (must have sequence IDs in [start_seq, end_seq])
+    repeated SequencedMessage messages = 3;
+}
+
+// Commit status for transactional relay
+enum TransactionStatus {
+    // Unknown/unset
+    TRANSACTION_STATUS_UNSPECIFIED = 0;
+    // Transaction committed successfully
+    TRANSACTION_COMMITTED = 1;
+    // Transaction was already committed (idempotent success)
+    TRANSACTION_ALREADY_COMMITTED = 2;
+    // Transaction conflicts with committed ranges (DO NOT RETRY)
+    TRANSACTION_CONFLICT = 3;
+    // Transaction rejected (validation failure, etc.)
+    TRANSACTION_REJECTED = 4;
+}
+
+// A committed range that conflicts with the request
+message ConflictingRange {
+    uint64 start_seq = 1;
+    uint64 end_seq = 2;
+}
+
+// Response from transactional batch relay
+message TransactionalBatchResponse {
+    // Overall transaction status
+    TransactionStatus status = 1;
+    // Number of messages processed (only set on COMMITTED)
+    uint32 message_count = 2;
+    // Conflicting ranges (only set on CONFLICT)
+    repeated ConflictingRange conflicting_ranges = 3;
+    // Human-readable error/reason
+    string message = 4;
+    // Current high water mark (highest committed end_seq)
+    uint64 high_water_mark = 5;
+}
+
 // The remote service that receives relayed messages
 service RelayTarget {
     rpc Relay(RelayRequest) returns (RelayResponse);
     rpc BatchRelay(BatchRelayRequest) returns (BatchRelayResponse);
+    // Transactional batch relay for exactly-once delivery
+    rpc TransactionalBatchRelay(TransactionalBatchRequest) returns (TransactionalBatchResponse);
 }
 
 // =============================================================================
