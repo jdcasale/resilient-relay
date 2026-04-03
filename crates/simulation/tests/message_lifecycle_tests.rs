@@ -144,8 +144,10 @@ fn test_dead_letter_after_max_retries() -> turmoil::Result {
         let temp_path = temp_path.clone();
         async move {
             // Use a queue config with low max_retries for testing
-            let mut queue_config = QueueConfig::default();
-            queue_config.max_retries = 2; // Fail after 2 retries
+            let queue_config = QueueConfig {
+                max_retries: 2, // Fail after 2 retries
+                ..Default::default()
+            };
 
             let data_dir = temp_path.join("node1");
             let node = create_sim_node(1, &[1], queue_config, data_dir)
@@ -257,8 +259,10 @@ fn test_queue_full_backpressure() -> turmoil::Result {
         let temp_path = temp_path.clone();
         async move {
             // Use a queue config with very small max_pending_bytes (~3 messages worth)
-            let mut queue_config = QueueConfig::default();
-            queue_config.max_pending_bytes = 500;
+            let queue_config = QueueConfig {
+                max_pending_bytes: 500,
+                ..Default::default()
+            };
 
             let data_dir = temp_path.join("node1");
             let node = create_sim_node(1, &[1], queue_config, data_dir)
@@ -311,7 +315,7 @@ fn test_queue_full_backpressure() -> turmoil::Result {
         let queue_full = full_verify.load(Ordering::SeqCst);
 
         // Should have some successful and some queue full (exact count depends on message sizes)
-        if successful >= 2 && successful <= 5 && queue_full >= 5 {
+        if (2..=5).contains(&successful) && queue_full >= 5 {
             Ok(())
         } else {
             Err(format!(

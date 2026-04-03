@@ -206,7 +206,7 @@ fn test_partition_config_with_live_cluster() -> turmoil::Result {
 
                     if partition_config.should_consume(&hash, node.as_ref()) {
                         let mut map = consumption.lock();
-                        map.entry(msg_idx).or_insert_with(Vec::new).push(node_id);
+                        map.entry(msg_idx).or_default().push(node_id);
                     }
                 }
 

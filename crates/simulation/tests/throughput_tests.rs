@@ -59,6 +59,7 @@ struct ThroughputBenchConfig {
     /// Batch size for enqueue operations.
     batch_size: usize,
     /// Number of concurrent writers.
+    #[allow(dead_code)]
     writer_count: u32,
 }
 
@@ -146,23 +147,20 @@ fn run_throughput_benchmark(config: ThroughputBenchConfig) -> turmoil::Result {
                             let cmd = Command::EnqueueBatch {
                                 messages: batch.clone(),
                             };
-                            match raft_server.client_write(cmd).await {
-                                Ok(result) => {
-                                    if let resilient_relay_core::raft::types::Response::BatchResult {
-                                        results,
-                                    } = result.data
-                                    {
-                                        for r in &results {
-                                            if matches!(
-                                                r,
-                                                resilient_relay_core::raft::types::BatchItemResult::Enqueued { .. }
-                                            ) {
-                                                enqueued.fetch_add(1, Ordering::SeqCst);
-                                            }
+                            if let Ok(result) = raft_server.client_write(cmd).await {
+                                if let resilient_relay_core::raft::types::Response::BatchResult {
+                                    results,
+                                } = result.data
+                                {
+                                    for r in &results {
+                                        if matches!(
+                                            r,
+                                            resilient_relay_core::raft::types::BatchItemResult::Enqueued { .. }
+                                        ) {
+                                            enqueued.fetch_add(1, Ordering::SeqCst);
                                         }
                                     }
                                 }
-                                Err(_) => {}
                             }
                             batch.clear();
                         }
@@ -187,11 +185,8 @@ fn run_throughput_benchmark(config: ThroughputBenchConfig) -> turmoil::Result {
                         let cmd = Command::AckBatch {
                             sequence_ids: pending.clone(),
                         };
-                        match raft_server.client_write(cmd).await {
-                            Ok(_) => {
-                                acked.fetch_add(pending.len() as u64, Ordering::SeqCst);
-                            }
-                            Err(_) => {}
+                        if raft_server.client_write(cmd).await.is_ok() {
+                            acked.fetch_add(pending.len() as u64, Ordering::SeqCst);
                         }
                     }
 
@@ -237,7 +232,7 @@ fn run_throughput_benchmark(config: ThroughputBenchConfig) -> turmoil::Result {
         eprintln!("Messages acked:    {}", acked);
         eprintln!("Simulated time:    {}ms", elapsed_ms);
         eprintln!("Throughput:        {:.1} msg/sec", throughput);
-        eprintln!("");
+        eprintln!();
 
         if acked >= message_count {
             Ok(())
@@ -322,15 +317,12 @@ fn test_high_throughput_concurrent_writes() -> turmoil::Result {
                                 let message: SerializableRelayMessage = msg.into();
                                 let cmd = Command::Enqueue { message };
 
-                                match node_clone.client_write(cmd).await {
-                                    Ok(result) => {
-                                        if result.data.is_ok() {
-                                            enqueued.fetch_add(1, Ordering::SeqCst);
-                                        } else if result.data.is_duplicate() {
-                                            duplicates.fetch_add(1, Ordering::SeqCst);
-                                        }
+                                if let Ok(result) = node_clone.client_write(cmd).await {
+                                    if result.data.is_ok() {
+                                        enqueued.fetch_add(1, Ordering::SeqCst);
+                                    } else if result.data.is_duplicate() {
+                                        duplicates.fetch_add(1, Ordering::SeqCst);
                                     }
-                                    Err(_) => {}
                                 }
 
                                 // Small delay between messages

@@ -242,18 +242,19 @@ impl RelaySink for ExactlyOnceTrackingSink {
         Ok(BatchRelayResult::all_success(count))
     }
 
-    async fn relay_batch_sequenced(
+    async fn transactional_relay(
         &self,
         messages: Vec<SequencedMessage>,
-    ) -> Result<BatchRelayResult, SinkError> {
-        let count = messages.len() as u32;
-        let max_seq = messages.iter().map(|m| m.sequence_id).max().unwrap_or(0);
+    ) -> Result<resilient_relay_core::sink_txn::CommitResult, SinkError> {
+        use resilient_relay_core::sink_txn::CommitResult;
+
+        let count = messages.len() as u64;
 
         for msg in messages {
             self.record_delivery(&msg.message, Some(msg.sequence_id));
         }
 
-        Ok(BatchRelayResult::with_sequence(count, 0, max_seq, 0))
+        Ok(CommitResult::Committed { message_count: count })
     }
 
     fn name(&self) -> &str {
@@ -379,7 +380,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_tracking_sink_sequenced_relay() {
+    async fn test_tracking_sink_transactional_relay() {
+        use resilient_relay_core::sink_txn::CommitResult;
+
         let sink = ExactlyOnceTrackingSink::new("test");
 
         let messages: Vec<_> = (0..3)
@@ -389,10 +392,13 @@ mod tests {
             })
             .collect();
 
-        let result = sink.relay_batch_sequenced(messages).await.unwrap();
-        assert!(result.all_success);
-        assert_eq!(result.success_count, 3);
-        assert_eq!(result.success_up_to_sequence, Some(3));
+        let result = sink.transactional_relay(messages).await.unwrap();
+        match result {
+            CommitResult::Committed { message_count } => {
+                assert_eq!(message_count, 3);
+            }
+            _ => panic!("expected Committed"),
+        }
 
         let stats = sink.stats();
         assert_eq!(stats.total_received, 3);

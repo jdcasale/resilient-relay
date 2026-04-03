@@ -409,8 +409,10 @@ fn test_dedup_window_expiration() -> turmoil::Result {
         let temp_path = temp_path.clone();
         async move {
             // Use a short dedup window for testing
-            let mut queue_config = QueueConfig::default();
-            queue_config.dedup_window_secs = 2; // 2 second dedup window
+            let queue_config = QueueConfig {
+                dedup_window_secs: 2, // 2 second dedup window
+                ..Default::default()
+            };
 
             let data_dir = temp_path.join("node1");
             let node = create_sim_node(1, &[1], queue_config, data_dir)

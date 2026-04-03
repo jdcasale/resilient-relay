@@ -206,7 +206,7 @@ fn test_local_buffer_prevents_message_loss() -> turmoil::Result {
                     let source_msg = resilient_relay_core::source::SourceMessage::new(
                         "type.googleapis.com/test.Message",
                         Bytes::from(content.clone()),
-                        &format!("node-{}", node_id),
+                        format!("node-{}", node_id),
                     );
 
                     local_buffer.push(source_msg);
@@ -302,9 +302,9 @@ fn test_local_buffer_prevents_message_loss() -> turmoil::Result {
         eprintln!("Messages received by cluster: {}", received_count);
         eprintln!("Messages committed to RAFT:   {}", committed_count);
         eprintln!("Messages LOST:                {}", lost_messages.len());
-        eprintln!("");
+        eprintln!();
         eprintln!("Per-node messages buffered: {:?}", buffered);
-        eprintln!("");
+        eprintln!();
 
         if !lost_messages.is_empty() {
             eprintln!("Lost messages (first 10): {:?}", &lost_messages[..lost_messages.len().min(10)]);

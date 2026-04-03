@@ -8,6 +8,7 @@
 use resilient_relay_core::config::QueueConfig;
 use resilient_relay_core::raft::node::{RaftNode, RaftNodeConfig};
 use resilient_relay_core::raft::storage::RocksRaftStorage;
+use resilient_relay_core::raft::types::default_config;
 use resilient_relay_simulation::network::{serve_raft_turmoil, TurmoilForwarder, TurmoilNetworkFactory};
 use resilient_relay_simulation::{make_test_message, node_host_name, node_rpc_addr, RAFT_PORT};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -15,6 +16,14 @@ use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
 use turmoil::Builder;
+
+/// Returns the maximum time to wait for a new leader election after a partition.
+/// This is derived from the RAFT election timeout configuration plus a safety margin.
+fn election_wait_duration() -> Duration {
+    let config = default_config();
+    // Wait for at least one full election timeout cycle plus margin for leader stabilization
+    Duration::from_millis(config.election_timeout_max + 1000)
+}
 
 /// Create a RaftNode with turmoil networking for simulation.
 async fn create_sim_node(
@@ -167,11 +176,13 @@ fn test_leader_failover_during_writes() -> turmoil::Result {
 
                 // Node 2 will take over as leader and continue writes
                 if node_id == 2 {
-                    // Wait for initial writes to complete
-                    tokio::time::sleep(Duration::from_secs(6)).await;
+                    // Wait for partition and new leader election.
+                    // The partition happens at t=5s from the test client, so we need
+                    // to wait for at least the election timeout before a new leader
+                    // can be elected.
+                    tokio::time::sleep(election_wait_duration()).await;
 
                     // Wait for new leader election after node 1 is partitioned
-                    // Extended wait time for turmoil simulation timing
                     for _ in 0..100 {
                         tokio::time::sleep(Duration::from_millis(100)).await;
                         if let Some(leader) = node.current_leader() {
@@ -182,8 +193,8 @@ fn test_leader_failover_during_writes() -> turmoil::Result {
                         }
                     }
 
-                    // Write more messages after failover
-                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    // Give the new leader time to stabilize before writing
+                    tokio::time::sleep(Duration::from_secs(1)).await;
                     for i in 0..3 {
                         let msg = make_test_message(format!("after-{}", i).as_bytes(), "node2");
                         if let Ok(response) = node.enqueue(msg).await {
@@ -485,7 +496,7 @@ fn test_leader_isolation_minority_partition() -> turmoil::Result {
                 // Node 2 tries to become leader and write after partition
                 if node_id == 2 {
                     // Wait for partition and new leader election
-                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    tokio::time::sleep(election_wait_duration()).await;
 
                     // Check if we're now the leader
                     // Extended wait time for turmoil simulation timing

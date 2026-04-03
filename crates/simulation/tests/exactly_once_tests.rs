@@ -221,6 +221,7 @@ fn test_force_dead_letter_for_ambiguous_failure() -> turmoil::Result {
 
 /// Test that regular nack triggers retry until max_retries, then dead-letters.
 #[test]
+#[allow(clippy::await_holding_lock)]
 fn test_nack_retry_then_dead_letter() -> turmoil::Result {
     let mut sim = Builder::new()
         .simulation_duration(Duration::from_secs(15))
@@ -314,6 +315,7 @@ fn test_nack_retry_then_dead_letter() -> turmoil::Result {
 
 /// Test that deduplication works across cluster replication.
 #[test]
+#[allow(clippy::await_holding_lock)]
 fn test_dedup_across_replicated_cluster() -> turmoil::Result {
     let mut sim = Builder::new()
         .simulation_duration(Duration::from_secs(20))

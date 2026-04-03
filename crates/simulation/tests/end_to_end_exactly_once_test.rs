@@ -7,14 +7,14 @@
 //! 1. **No message loss**: Every message injected is delivered to the sink
 //! 2. **No duplicates**: No message is delivered more than once
 
-use resilient_relay_core::config::{LocalBufferConfig, QueueConfig, RelayServiceConfig, SinkConfig};
+use resilient_relay_core::config::{QueueConfig, RelayServiceConfig};
 use resilient_relay_core::raft::node::RaftNode;
 use resilient_relay_core::raft::storage::RocksRaftStorage;
 use resilient_relay_core::relay::RelayService;
 use resilient_relay_core::source::ManualSource;
 use resilient_relay_simulation::network::{serve_raft_turmoil, TurmoilForwarder, TurmoilNetworkFactory};
 use resilient_relay_simulation::tracking_sink::ExactlyOnceTrackingSink;
-use resilient_relay_simulation::{make_test_message, node_host_name, node_rpc_addr, RAFT_PORT};
+use resilient_relay_simulation::{node_rpc_addr, RAFT_PORT};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -248,14 +248,12 @@ fn test_leader_failover_exactly_once() -> turmoil::Result {
         let temp_path = temp_path.clone();
         let sink = sink.clone();
         let cluster_ready = cluster_ready.clone();
-        let partition_active = partition_active.clone();
         let test_complete = test_complete.clone();
 
         sim.host("node3", move || {
             let temp_path = temp_path.clone();
             let sink = sink.clone();
             let cluster_ready = cluster_ready.clone();
-            let partition_active = partition_active.clone();
             let test_complete = test_complete.clone();
 
             async move {

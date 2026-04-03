@@ -4,12 +4,10 @@
 //! and must form a cluster. The key scenario is: what happens when a node can't
 //! receive membership via RAFT replication during startup (e.g., network delays)?
 //!
-//! Production bug: Non-ordinal-0 nodes exited with a hard error when they
-//! couldn't join the cluster within 30s. This killed their RAFT server, causing
-//! the leader to get "connection refused" errors — bricking the entire cluster.
-//!
-//! Fix: All nodes fall through to initialize_cluster() on join failure, which
-//! has built-in split-brain protection (probes peers before initializing).
+//! The implementation handles this gracefully: all nodes fall through to
+//! initialize_cluster() on join failure, which has built-in split-brain
+//! protection (probes peers before initializing). This ensures the cluster
+//! can always form, even with network delays during bootstrap.
 
 use resilient_relay_core::config::QueueConfig;
 use resilient_relay_core::raft::node::{RaftNode, RaftNodeConfig};
@@ -55,14 +53,13 @@ async fn create_sim_node(
 /// Test fresh cluster bootstrap when non-ordinal-0 nodes can't receive
 /// membership via replication during startup.
 ///
-/// This reproduces the exact production failure:
+/// This verifies the correct startup behavior:
 /// 1. All 3 nodes start fresh (ephemeral storage, no persisted state)
 /// 2. Network partition prevents replication during startup window
 /// 3. Node 1 (ordinal 0) initializes the cluster
 /// 4. Nodes 2, 3 call wait_for_membership_or_initialize() — membership never
 ///    arrives because of the partition
-/// 5. BUG: The function returns a hard error → nodes shut down → cluster bricked
-/// 6. FIX: The function falls through to initialize_cluster() → cluster forms
+/// 5. The function falls through to initialize_cluster() → cluster forms
 ///
 /// The partition simulates real-world network delays during fresh cluster boot
 /// where non-ordinal-0 nodes can't reach the leader in time.

@@ -357,7 +357,7 @@ fn test_bootstrap_eligibility_with_buffered_messages() -> turmoil::Result {
         eprintln!("Messages committed (unique): {}", committed);
         eprintln!("Messages deduplicated: {}", deduped);
         eprintln!("Total forwarded attempts: {}", forwarded);
-        eprintln!("");
+        eprintln!();
 
         // Each node generated 1000 messages, all with the same content
         // So we expect ~1000 unique commits and ~4000 deduped (from other 4 nodes)

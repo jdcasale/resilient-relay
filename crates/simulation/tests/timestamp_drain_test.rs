@@ -7,12 +7,14 @@
 //! 4. Retention mode drops oldest messages when buffer is near capacity
 
 use resilient_relay_core::buffer::{LocalBuffer, LocalBufferConfig};
-use resilient_relay_core::config::QueueConfig;
+use resilient_relay_core::config::{QueueConfig, RelayServiceConfig};
 use resilient_relay_core::raft::node::{RaftNode, RaftNodeConfig};
 use resilient_relay_core::raft::storage::RocksRaftStorage;
 use resilient_relay_core::raft::types::{Command, SerializableRelayMessage};
-use resilient_relay_core::source::SourceMessage;
+use resilient_relay_core::relay::RelayService;
+use resilient_relay_core::source::{ManualSource, SourceMessage};
 use resilient_relay_simulation::network::{serve_raft_turmoil, TurmoilForwarder, TurmoilNetworkFactory};
+use resilient_relay_simulation::tracking_sink::ExactlyOnceTrackingSink;
 use resilient_relay_simulation::{node_rpc_addr, RAFT_PORT};
 use prost::bytes::Bytes;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -625,6 +627,267 @@ fn test_full_drain_cycle_with_timestamps() -> turmoil::Result {
         assert!(committed > 0, "Leader should have committed messages");
         assert_eq!(dequeued, 100, "Follower should have dequeued all 100 messages");
 
+        Ok(())
+    });
+
+    let _temp_dir = temp_dir;
+    sim.run()
+}
+
+/// Test that messages injected ONLY to followers get committed via the real RelayService.
+///
+/// This is the critical bootstrap scenario:
+/// - 3 nodes form a cluster, one becomes leader
+/// - Messages are injected ONLY to follower nodes (NOT to the leader)
+/// - The real RelayService.drain_as_follower() code path is exercised
+/// - Messages should be forwarded to the leader and committed to the sink
+///
+/// The implementation uses age-based forwarding with a configurable threshold
+/// (follower_forward_lag_secs). When set to 0 (as in tests with simulated time),
+/// followers forward immediately without waiting for the leader to catch up.
+#[test]
+fn test_follower_only_injection_reaches_sink() -> turmoil::Result {
+    let mut sim = Builder::new()
+        // Short timeout - if buggy, followers block and we timeout
+        .simulation_duration(Duration::from_secs(30))
+        .tick_duration(Duration::from_millis(10))
+        .build();
+
+    let temp_dir = TempDir::new().unwrap();
+    let temp_path = temp_dir.path().to_path_buf();
+
+    // Shared sink to track delivered messages
+    let sink = ExactlyOnceTrackingSink::new("test-sink");
+
+    let leader_id = Arc::new(AtomicU64::new(0));
+    let cluster_ready = Arc::new(AtomicBool::new(false));
+    let injection_complete = Arc::new(AtomicBool::new(false));
+
+    const NUM_MESSAGES: usize = 20;
+
+    // Node 1 - will become leader, receives NO messages
+    sim.host("node1", {
+        let temp_path = temp_path.clone();
+        let sink = sink.clone();
+        let leader_id = leader_id.clone();
+        let cluster_ready = cluster_ready.clone();
+
+        move || {
+            let temp_path = temp_path.clone();
+            let sink = sink.clone();
+            let leader_id = leader_id.clone();
+            let cluster_ready = cluster_ready.clone();
+
+            async move {
+                let data_dir = temp_path.join("node1");
+                let node = create_sim_node(1, &[1, 2, 3], QueueConfig::default(), data_dir)
+                    .await
+                    .expect("failed to create node");
+
+                let raft = node.raft().clone();
+                tokio::spawn(serve_raft_turmoil(raft.clone(), RAFT_PORT));
+
+                // Initialize cluster
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                node.initialize_cluster().await.ok();
+
+                // Wait for leader election
+                for _ in 0..100 {
+                    let metrics = raft.metrics().borrow().clone();
+                    if let Some(leader) = metrics.current_leader {
+                        leader_id.store(leader, Ordering::SeqCst);
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+
+                // Create RelayService for this node - but inject NO messages
+                // The leader runs a relay service connected to the shared sink
+                let source = ManualSource::new("leader-source");
+                let config = RelayServiceConfig {
+                    consume_interval: Duration::from_millis(50),
+                    local_buffer_drain_interval: Duration::from_millis(50),
+                    buffer_type: "memory".to_string(),
+                    // Disable age-based forwarding for simulated time tests
+                    follower_forward_lag_secs: 0,
+                    ..Default::default()
+                };
+                let service = Arc::new(RelayService::new(config, node.clone(), source, sink.clone()));
+                let service_handle = service.clone();
+                tokio::spawn(async move {
+                    let _ = service_handle.run().await;
+                });
+
+                cluster_ready.store(true, Ordering::SeqCst);
+
+                // Keep alive - leader does NOT inject any messages
+                loop {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            }
+        }
+    });
+
+    // Node 2 - follower that DOES inject messages
+    sim.host("node2", {
+        let temp_path = temp_path.clone();
+        let sink = sink.clone();
+        let leader_id = leader_id.clone();
+        let cluster_ready = cluster_ready.clone();
+        let injection_complete = injection_complete.clone();
+
+        move || {
+            let temp_path = temp_path.clone();
+            let sink = sink.clone();
+            let leader_id = leader_id.clone();
+            let cluster_ready = cluster_ready.clone();
+            let injection_complete = injection_complete.clone();
+
+            async move {
+                let data_dir = temp_path.join("node2");
+                let node = create_sim_node(2, &[1, 2, 3], QueueConfig::default(), data_dir)
+                    .await
+                    .expect("failed to create node");
+
+                let raft = node.raft().clone();
+                tokio::spawn(serve_raft_turmoil(raft.clone(), RAFT_PORT));
+
+                // Wait for cluster to be ready
+                while !cluster_ready.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+
+                // Create RelayService with ManualSource
+                let source = ManualSource::new("follower2-source");
+                let source_handle = source.clone();
+                let config = RelayServiceConfig {
+                    consume_interval: Duration::from_millis(50),
+                    local_buffer_drain_interval: Duration::from_millis(50),
+                    buffer_type: "memory".to_string(),
+                    // Disable age-based forwarding for simulated time tests
+                    follower_forward_lag_secs: 0,
+                    ..Default::default()
+                };
+                let service = Arc::new(RelayService::new(config, node.clone(), source, sink.clone()));
+                let service_handle = service.clone();
+                tokio::spawn(async move {
+                    let _ = service_handle.run().await;
+                });
+
+                // Wait for this node to know it's a follower
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let leader = leader_id.load(Ordering::SeqCst);
+                eprintln!("Node 2: Leader is {}, I am follower", leader);
+
+                // Inject messages to this follower's source
+                // These must flow through drain_as_follower() -> leader -> sink
+                for i in 0..NUM_MESSAGES {
+                    let content = format!("follower2-msg-{:04}", i);
+                    let msg = SourceMessage::new(
+                        "test/type",
+                        content.as_bytes().to_vec(),
+                        "node2",
+                    );
+                    sink.expect_message(&msg.content_hash.to_vec());
+                    source_handle.push(msg).await.ok();
+                }
+
+                eprintln!("Node 2: Injected {} messages", NUM_MESSAGES);
+                injection_complete.store(true, Ordering::SeqCst);
+
+                loop {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            }
+        }
+    });
+
+    // Node 3 - another follower, also runs relay service but doesn't inject
+    sim.host("node3", {
+        let temp_path = temp_path.clone();
+        let sink = sink.clone();
+        let cluster_ready = cluster_ready.clone();
+
+        move || {
+            let temp_path = temp_path.clone();
+            let sink = sink.clone();
+            let cluster_ready = cluster_ready.clone();
+
+            async move {
+                let data_dir = temp_path.join("node3");
+                let node = create_sim_node(3, &[1, 2, 3], QueueConfig::default(), data_dir)
+                    .await
+                    .expect("failed to create node");
+
+                let raft = node.raft().clone();
+                tokio::spawn(serve_raft_turmoil(raft.clone(), RAFT_PORT));
+
+                // Wait for cluster to be ready
+                while !cluster_ready.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+
+                // Create RelayService
+                let source = ManualSource::new("follower3-source");
+                let config = RelayServiceConfig {
+                    consume_interval: Duration::from_millis(50),
+                    local_buffer_drain_interval: Duration::from_millis(50),
+                    buffer_type: "memory".to_string(),
+                    // Disable age-based forwarding for simulated time tests
+                    follower_forward_lag_secs: 0,
+                    ..Default::default()
+                };
+                let service = Arc::new(RelayService::new(config, node.clone(), source, sink.clone()));
+                let service_handle = service.clone();
+                tokio::spawn(async move {
+                    let _ = service_handle.run().await;
+                });
+
+                loop {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            }
+        }
+    });
+
+    sim.client("verifier", async move {
+        // Wait for cluster and injection
+        for _ in 0..100 {
+            if cluster_ready.load(Ordering::SeqCst) && injection_complete.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        let leader = leader_id.load(Ordering::SeqCst);
+        eprintln!("Verifier: Leader={}, injection_complete={}", leader, injection_complete.load(Ordering::SeqCst));
+
+        // Wait for messages to be delivered to the sink
+        // With buggy code, this will timeout because followers block
+        let mut delivered = 0u64;
+        for i in 0..100 {
+            delivered = sink.stats().unique_messages;
+            eprintln!("  Progress [{}/100]: {} messages delivered to sink", i, delivered);
+            if delivered >= NUM_MESSAGES as u64 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        eprintln!("=== Follower-Only Injection Test Results ===");
+        eprintln!("Leader: Node {}", leader);
+        eprintln!("Messages delivered to sink: {}", delivered);
+        eprintln!("Expected: {}", NUM_MESSAGES);
+
+        // Verify all messages were delivered
+        assert!(
+            delivered >= NUM_MESSAGES as u64,
+            "Messages should be delivered to sink even though leader received none directly. Got {} of {}",
+            delivered,
+            NUM_MESSAGES
+        );
+
+        eprintln!("SUCCESS: Follower-only injection reached the sink!");
         Ok(())
     });
 
