@@ -1,0 +1,14 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: resilient-relay
+  namespace: resilient-relay
+  labels:
+    app.kubernetes.io/name: resilient-relay
+    app.kubernetes.io/component: pdb
+spec:
+  # Ensure at least 2 nodes are available (majority for 3-node cluster)
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: resilient-relay

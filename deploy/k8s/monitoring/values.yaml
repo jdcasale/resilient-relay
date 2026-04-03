@@ -1,0 +1,117 @@
+# kube-prometheus-stack Helm values for resilient-relay monitoring
+# Install with: helm install monitoring prometheus-community/kube-prometheus-stack -n monitoring -f values.yaml
+
+# Prometheus configuration
+prometheus:
+  prometheusSpec:
+    # Enable ServiceMonitor discovery across namespaces
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+
+    # Scrape resilient-relay namespace
+    serviceMonitorNamespaceSelector:
+      matchNames:
+        - resilient-relay
+        - monitoring
+
+    # Lower resource requests for local development
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+
+    # Retention
+    retention: 24h
+
+    # Storage (ephemeral for local dev)
+    storageSpec: {}
+
+# Grafana configuration
+grafana:
+  enabled: true
+
+  # Admin credentials
+  adminUser: admin
+  adminPassword: admin
+
+  # Dashboard provisioning via sidecar
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+      # Search all namespaces for dashboard ConfigMaps
+      searchNamespace: ALL
+      folderAnnotation: grafana_folder
+      provider:
+        foldersFromFilesStructure: true
+    datasources:
+      enabled: true
+      defaultDatasourceEnabled: true
+
+  # Use default datasource from Helm chart (no custom config needed)
+  # The chart automatically creates a Prometheus datasource
+
+  # Service type for access
+  service:
+    type: NodePort
+    nodePort: 30080
+
+  # Lower resource requests for local development
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 200m
+      memory: 256Mi
+
+# AlertManager - disabled for local dev
+alertmanager:
+  enabled: false
+
+# Node exporter - disabled for local dev (Docker Desktop doesn't need it)
+nodeExporter:
+  enabled: false
+
+# Kube state metrics - enabled for cluster visibility
+kubeStateMetrics:
+  enabled: true
+
+# Prometheus Operator
+prometheusOperator:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+
+# Disable default rules and monitors (we use our own ServiceMonitor)
+defaultRules:
+  create: false
+
+kubeApiServer:
+  enabled: false
+
+kubelet:
+  enabled: false
+
+kubeControllerManager:
+  enabled: false
+
+coreDns:
+  enabled: false
+
+kubeEtcd:
+  enabled: false
+
+kubeScheduler:
+  enabled: false
+
+kubeProxy:
+  enabled: false

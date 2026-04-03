@@ -1,0 +1,31 @@
+# Resilient Relay Node 5 Configuration
+node_id: 5
+
+raft:
+  addr: "0.0.0.0:9000"
+  advertise: "http://resilient-relay-5:9000"
+  peers:
+    - id: 1
+      addr: "http://resilient-relay-1:9000"
+    - id: 2
+      addr: "http://resilient-relay-2:9000"
+    - id: 3
+      addr: "http://resilient-relay-3:9000"
+    - id: 4
+      addr: "http://resilient-relay-4:9000"
+
+relay:
+  target: "http://httpbin.org/post"
+
+source:
+  environment: "docker-cluster"
+
+health:
+  addr: "0.0.0.0:8081"
+
+metrics:
+  enabled: true
+  addr: "0.0.0.0:9090"
+
+data_dir: "/var/lib/relay"
+log_level: "info"

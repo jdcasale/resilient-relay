@@ -1,0 +1,164 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: resilient-relay
+  namespace: resilient-relay
+  labels:
+    app.kubernetes.io/name: resilient-relay
+    app.kubernetes.io/component: relay
+spec:
+  serviceName: resilient-relay
+  replicas: 5
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: resilient-relay
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: resilient-relay
+        app.kubernetes.io/component: relay
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
+        prometheus.io/path: "/metrics"
+    spec:
+      securityContext:
+        # Note: Running as root for pprof CPU profiling (perf_event_paranoid=2)
+        runAsNonRoot: false
+        runAsUser: 0
+        runAsGroup: 0
+        fsGroup: 0
+      terminationGracePeriodSeconds: 30
+
+      initContainers:
+        - name: config-init
+          image: alpine:latest
+          securityContext:
+            runAsUser: 0
+            runAsNonRoot: false
+          env:
+            - name: RELAY_TARGET
+              value: "http://verification-sink.resilient-relay.svc.cluster.local:8080"
+            - name: USE_RAFT_PROXY
+              value: "true"
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              apk add --no-cache gettext > /dev/null
+
+              # Derive ordinal from hostname (for advertise address only)
+              # Node IDs are now generated dynamically at startup
+              export ORDINAL=${HOSTNAME##*-}
+              export RELAY_TARGET="${RELAY_TARGET:-http://verification-sink.resilient-relay.svc.cluster.local:8080}"
+
+              # Generate peers list for discovery
+              # With dynamic node IDs, we use static peer IDs (1-5) for initial contact
+              # New nodes will join with their own dynamic IDs
+              export PEERS=""
+              for i in 0 1 2 3 4; do
+                PEER_ID=$((i + 1))
+                if [ "$i" != "$ORDINAL" ]; then
+                  if [ "${USE_RAFT_PROXY}" = "true" ]; then
+                    PROXY_PORT=$((9001 + i))
+                    PEERS="${PEERS}    - id: ${PEER_ID}\n      addr: http://toxiproxy.resilient-relay.svc.cluster.local:${PROXY_PORT}\n"
+                  else
+                    PEERS="${PEERS}    - id: ${PEER_ID}\n      addr: http://resilient-relay-${i}.resilient-relay.resilient-relay.svc.cluster.local:9000\n"
+                  fi
+                fi
+              done
+              export PEERS=$(printf "$PEERS")
+
+              # Apply template
+              envsubst < /template/config-template.yaml > /config/config.yaml
+
+              echo "Generated config for pod ordinal ${ORDINAL} (node ID will be generated at runtime):"
+              cat /config/config.yaml
+          volumeMounts:
+            - name: config-template
+              mountPath: /template
+              readOnly: true
+            - name: config
+              mountPath: /config
+
+      containers:
+        - name: resilient-relay
+          image: resilient-relay:latest
+          imagePullPolicy: Never
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              # With dynamic node IDs, nodes automatically join existing clusters
+              # or initialize a new one if no cluster is found via peers.
+              # No special handling needed - the relay handles this automatically.
+              echo "Starting resilient-relay with dynamic node ID (will join existing cluster or init new one)"
+              exec /bin/resilient-relay --config /etc/relay/config.yaml
+
+          env:
+            - name: RUST_LOG
+              value: "info,openraft=warn"
+            - name: RUST_BACKTRACE
+              value: "1"
+            # Enable jemalloc profiling for heap dumps
+            - name: MALLOC_CONF
+              value: "prof:true,prof_active:true,lg_prof_sample:19"
+
+          ports:
+            - name: health
+              containerPort: 8081
+              protocol: TCP
+            - name: raft
+              containerPort: 9000
+              protocol: TCP
+            - name: metrics
+              containerPort: 9090
+              protocol: TCP
+
+          resources:
+            requests:
+              cpu: 100m
+              memory: 1Gi
+            limits:
+              cpu: 2000m
+              memory: 8Gi
+
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+
+          volumeMounts:
+            - name: config
+              mountPath: /etc/relay
+              readOnly: true
+            - name: data
+              mountPath: /var/lib/relay
+
+          securityContext:
+            privileged: true
+            readOnlyRootFilesystem: false
+
+      volumes:
+        - name: config-template
+          configMap:
+            name: resilient-relay-config
+        - name: config
+          emptyDir: {}
+        # Ephemeral storage for disk buffer and Raft state
+        # Node ID is persisted here to stay stable across container restarts
+        - name: data
+          emptyDir: {}

@@ -1,0 +1,38 @@
+# Resilient Relay Configuration
+# This is a sample configuration file for running resilient-relay in Docker
+
+node_id: 1
+
+raft:
+  # Address to bind the RAFT RPC server
+  addr: "0.0.0.0:9000"
+  # Address advertised to other nodes (set via environment or override)
+  advertise: "http://localhost:9000"
+  # Peer nodes (empty for single-node, populate for cluster)
+  peers: []
+
+relay:
+  # Upstream service to relay messages to
+  target: "http://upstream-service:8080"
+  # Path to authentication token file (optional)
+  # token_file: "/var/run/secrets/relay/token"
+
+source:
+  # Environment identifier for this deployment
+  environment: "development"
+
+health:
+  # Address for health check endpoints
+  addr: "0.0.0.0:8081"
+
+metrics:
+  # Enable Prometheus metrics
+  enabled: true
+  # Address for metrics endpoint
+  addr: "0.0.0.0:9090"
+
+# Data directory for RAFT logs and state
+data_dir: "/var/lib/relay"
+
+# Logging level (trace, debug, info, warn, error)
+log_level: "info"

@@ -1,0 +1,19 @@
+# Grafana Dashboard ConfigMap for resilient-relay
+# This file is auto-generated. To regenerate:
+# kubectl create configmap resilient-relay-dashboard \
+#   --from-file=resilient-relay.json=../../grafana/resilient-relay-dashboard.json \
+#   --dry-run=client -o yaml | kubectl apply -f -
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: resilient-relay-dashboard
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "1"
+  annotations:
+    grafana_folder: "Resilient Relay"
+data:
+  # The dashboard JSON will be populated by the deploy script
+  # Using a placeholder here - run scripts/deploy-monitoring.sh to deploy
+  resilient-relay.json: |
+    {}

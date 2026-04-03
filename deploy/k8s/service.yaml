@@ -1,0 +1,72 @@
+---
+# Headless service for StatefulSet DNS
+apiVersion: v1
+kind: Service
+metadata:
+  name: resilient-relay
+  namespace: resilient-relay
+  labels:
+    app.kubernetes.io/name: resilient-relay
+    app.kubernetes.io/component: service
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/name: resilient-relay
+  ports:
+    - name: raft
+      port: 9000
+      targetPort: raft
+      protocol: TCP
+    - name: health
+      port: 8081
+      targetPort: health
+      protocol: TCP
+    - name: metrics
+      port: 9090
+      targetPort: metrics
+      protocol: TCP
+
+---
+# ClusterIP service for internal access
+apiVersion: v1
+kind: Service
+metadata:
+  name: resilient-relay-internal
+  namespace: resilient-relay
+  labels:
+    app.kubernetes.io/name: resilient-relay
+    app.kubernetes.io/component: service
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: resilient-relay
+  ports:
+    - name: health
+      port: 8081
+      targetPort: health
+      protocol: TCP
+    - name: metrics
+      port: 9090
+      targetPort: metrics
+      protocol: TCP
+
+---
+# Service for Prometheus ServiceMonitor
+apiVersion: v1
+kind: Service
+metadata:
+  name: resilient-relay-metrics
+  namespace: resilient-relay
+  labels:
+    app.kubernetes.io/name: resilient-relay
+    app.kubernetes.io/component: metrics
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: resilient-relay
+  ports:
+    - name: metrics
+      port: 9090
+      targetPort: metrics
+      protocol: TCP

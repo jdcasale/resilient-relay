@@ -1,0 +1,34 @@
+# ServiceMonitor for kubelet/cAdvisor metrics
+# This enables container-level metrics like network I/O
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: kubelet
+  namespace: monitoring
+  labels:
+    release: monitoring
+spec:
+  endpoints:
+    # cAdvisor metrics endpoint
+    - port: https-metrics
+      scheme: https
+      path: /metrics/cadvisor
+      honorLabels: true
+      tlsConfig:
+        insecureSkipVerify: true
+      bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+      relabelings:
+        - sourceLabels: [__metrics_path__]
+          targetLabel: metrics_path
+      metricRelabelings:
+        # Keep only container network metrics to reduce cardinality
+        - sourceLabels: [__name__]
+          regex: 'container_network_.*'
+          action: keep
+  jobLabel: k8s-app
+  namespaceSelector:
+    matchNames:
+      - kube-system
+  selector:
+    matchLabels:
+      k8s-app: kubelet

@@ -1,0 +1,60 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: resilient-relay-config
+  namespace: resilient-relay
+  labels:
+    app.kubernetes.io/name: resilient-relay
+    app.kubernetes.io/component: config
+data:
+  config-template.yaml: |
+    # node_id is not specified - will be generated dynamically at startup
+    # This ensures nodes always join as new learners after crashes,
+    # avoiding RAFT log recovery failures with ephemeral storage.
+
+    raft:
+      addr: "0.0.0.0:9000"
+      advertise: "http://resilient-relay-${ORDINAL}.resilient-relay.resilient-relay.svc.cluster.local:9000"
+      peers:
+    ${PEERS}
+
+    # Local buffer configuration (before RAFT replication)
+    local_buffer:
+      max_messages: 10000000
+      buffer_type: disk  # Use RocksDB for bounded memory footprint
+      drain_interval_ms: 5
+      drain_batch_size: 2000  # Increased from 500 to amortize RAFT latency
+      drain_batch_bytes: 4194304  # 4 MB
+
+    # RAFT-replicated queue configuration
+    raft_queue:
+      max_pending_bytes: 805306368  # 768 MB
+      max_retries: 3
+      dedup_window_secs: 3600  # 1 hour
+      max_dedup_entries: 15000000  # Must be larger than local_buffer.max_messages to allow trimming
+
+    # Sink configuration (relay to downstream)
+    sink:
+      target: "${RELAY_TARGET}"
+      adaptive_batching: true
+      target_batch_bytes: 10485760  # 10 MB
+      min_batch_bytes: 65536  # 64 KB
+      max_batch_bytes: 16777216  # 16 MB
+      max_batch_count: 3000  # Safety cap for gRPC message size
+      consume_interval_ms: 10
+      batch_size: 100
+
+    source:
+      environment: kubernetes
+      # Source type: "test" (generate messages internally) or "injection" (receive from verification-sink)
+      source_type: injection
+
+    health:
+      addr: "0.0.0.0:8081"
+
+    metrics:
+      enabled: true
+      addr: "0.0.0.0:9090"
+
+    data_dir: "/var/lib/relay"
+    log_level: "info"

@@ -1,0 +1,48 @@
+# ServiceMonitor for Prometheus Operator
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: resilient-relay
+  namespace: resilient-relay
+  labels:
+    app.kubernetes.io/name: resilient-relay
+    app.kubernetes.io/component: monitoring
+    release: monitoring  # Required for prometheus-operator to discover this
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: resilient-relay
+      app.kubernetes.io/component: metrics
+  namespaceSelector:
+    matchNames:
+      - resilient-relay
+  endpoints:
+    - port: metrics
+      interval: 15s
+      scrapeTimeout: 10s
+      path: /metrics
+
+---
+# ServiceMonitor for test-sink
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: test-sink
+  namespace: resilient-relay
+  labels:
+    app.kubernetes.io/name: test-sink
+    app.kubernetes.io/component: monitoring
+    release: monitoring
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: test-sink
+      app.kubernetes.io/component: sink
+  namespaceSelector:
+    matchNames:
+      - resilient-relay
+  endpoints:
+    - port: metrics
+      interval: 15s
+      scrapeTimeout: 10s
+      path: /metrics

@@ -1,0 +1,130 @@
+# Docker Compose configuration for 5-node Resilient Relay Cluster
+#
+# Usage:
+#   cd deploy/docker
+#   docker compose -f docker-compose-cluster.yaml up -d
+#
+# Initialize the cluster (run once):
+#   docker exec resilient-relay-1 /bin/resilient-relay --config /etc/relay/config.yaml --init-cluster
+
+x-relay-common: &relay-common
+  image: resilient-relay:latest
+  environment:
+    - RUST_LOG=info,resilient_relay=debug
+  healthcheck:
+    test: ["CMD-SHELL", "curl -sf http://localhost:8081/healthz || exit 1"]
+    interval: 10s
+    timeout: 5s
+    retries: 3
+    start_period: 15s
+  restart: unless-stopped
+  networks:
+    - relay-network
+
+services:
+  resilient-relay-1:
+    <<: *relay-common
+    container_name: resilient-relay-1
+    hostname: resilient-relay-1
+    ports:
+      - "8081:8081"
+      - "9001:9000"
+      - "9091:9090"
+    volumes:
+      - ./configs/node1.yaml:/etc/relay/config.yaml:ro
+      - relay-data-1:/var/lib/relay
+
+  resilient-relay-2:
+    <<: *relay-common
+    container_name: resilient-relay-2
+    hostname: resilient-relay-2
+    ports:
+      - "8082:8081"
+      - "9002:9000"
+      - "9092:9090"
+    volumes:
+      - ./configs/node2.yaml:/etc/relay/config.yaml:ro
+      - relay-data-2:/var/lib/relay
+
+  resilient-relay-3:
+    <<: *relay-common
+    container_name: resilient-relay-3
+    hostname: resilient-relay-3
+    ports:
+      - "8083:8081"
+      - "9003:9000"
+      - "9093:9090"
+    volumes:
+      - ./configs/node3.yaml:/etc/relay/config.yaml:ro
+      - relay-data-3:/var/lib/relay
+
+  resilient-relay-4:
+    <<: *relay-common
+    container_name: resilient-relay-4
+    hostname: resilient-relay-4
+    ports:
+      - "8084:8081"
+      - "9004:9000"
+      - "9094:9090"
+    volumes:
+      - ./configs/node4.yaml:/etc/relay/config.yaml:ro
+      - relay-data-4:/var/lib/relay
+
+  resilient-relay-5:
+    <<: *relay-common
+    container_name: resilient-relay-5
+    hostname: resilient-relay-5
+    ports:
+      - "8085:8081"
+      - "9005:9000"
+      - "9095:9090"
+    volumes:
+      - ./configs/node5.yaml:/etc/relay/config.yaml:ro
+      - relay-data-5:/var/lib/relay
+
+  # Prometheus for metrics collection
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus-cluster.yaml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.enable-lifecycle'
+    restart: unless-stopped
+    networks:
+      - relay-network
+
+  # Grafana for dashboards
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    volumes:
+      - ../grafana:/etc/grafana/provisioning/dashboards/resilient-relay:ro
+      - ./grafana-provisioning:/etc/grafana/provisioning/datasources:ro
+      - grafana-data:/var/lib/grafana
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+    restart: unless-stopped
+    networks:
+      - relay-network
+
+networks:
+  relay-network:
+    driver: bridge
+
+volumes:
+  relay-data-1:
+  relay-data-2:
+  relay-data-3:
+  relay-data-4:
+  relay-data-5:
+  prometheus-data:
+  grafana-data:

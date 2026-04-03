@@ -1,0 +1,155 @@
+---
+# PersistentVolumeClaim for RocksDB storage
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: verification-sink-data
+  namespace: resilient-relay
+  labels:
+    app.kubernetes.io/name: verification-sink
+    app.kubernetes.io/component: storage
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+
+---
+# Verification Sink Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: verification-sink
+  namespace: resilient-relay
+  labels:
+    app.kubernetes.io/name: verification-sink
+    app.kubernetes.io/component: verification
+spec:
+  replicas: 1  # Single instance - all verification state in one place
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: verification-sink
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: verification-sink
+        app.kubernetes.io/component: verification
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
+        prometheus.io/path: "/metrics"
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+
+      containers:
+        - name: verification-sink
+          image: verification-sink:latest
+          imagePullPolicy: IfNotPresent
+
+          args:
+            - "--data-dir"
+            - "/var/lib/verification"
+            - "--grpc-addr"
+            - "0.0.0.0:8080"
+            - "--http-addr"
+            - "0.0.0.0:8081"
+            - "--metrics-addr"
+            - "0.0.0.0:9090"
+            - "--log-level"
+            - "info"
+            - "--base-seed"
+            - "3735928559"  # 0xDEADBEEF
+
+          env:
+            - name: RUST_LOG
+              value: "info"
+            - name: RUST_BACKTRACE
+              value: "1"
+            - name: SOURCE_ENDPOINTS
+              value: "http://resilient-relay-0.resilient-relay.resilient-relay.svc.cluster.local:8082,http://resilient-relay-1.resilient-relay.resilient-relay.svc.cluster.local:8082,http://resilient-relay-2.resilient-relay.resilient-relay.svc.cluster.local:8082"
+
+          ports:
+            - name: grpc
+              containerPort: 8080
+              protocol: TCP
+            - name: http
+              containerPort: 8081
+              protocol: TCP
+            - name: metrics
+              containerPort: 9090
+              protocol: TCP
+
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 1000m
+              memory: 2Gi
+
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/verification
+
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false  # RocksDB needs to write to data dir
+            capabilities:
+              drop:
+                - ALL
+
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: verification-sink-data
+
+---
+# Verification Sink Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: verification-sink
+  namespace: resilient-relay
+  labels:
+    app.kubernetes.io/name: verification-sink
+    app.kubernetes.io/component: verification
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: verification-sink
+  ports:
+    - name: grpc
+      port: 8080
+      targetPort: grpc
+      protocol: TCP
+    - name: http
+      port: 8081
+      targetPort: http
+      protocol: TCP
+    - name: metrics
+      port: 9090
+      targetPort: metrics
+      protocol: TCP

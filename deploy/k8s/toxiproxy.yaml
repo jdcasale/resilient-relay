@@ -1,0 +1,211 @@
+# Toxiproxy deployment for latency injection testing
+#
+# Usage:
+#   1. Deploy: kubectl apply -f deploy/k8s/toxiproxy.yaml
+#   2. Configure the resilient-relay statefulset to point to toxiproxy:8080 instead of test-sink
+#   3. Add latency: kubectl exec -n resilient-relay deploy/toxiproxy -- \
+#        /toxiproxy-cli toxic add -n latency -t latency -a latency=50 sink
+#   4. Remove latency: kubectl exec -n resilient-relay deploy/toxiproxy -- \
+#        /toxiproxy-cli toxic remove -n latency sink
+#
+# Available toxic types:
+#   - latency: Add latency (latency=ms, jitter=ms)
+#   - bandwidth: Limit bandwidth (rate=KB/s)
+#   - slow_close: Delay close (delay=ms)
+#   - timeout: Force timeout (timeout=ms)
+#   - slicer: Slice data (average_size=bytes, size_variation=bytes, delay=microseconds)
+#
+---
+# Toxiproxy configuration - loaded at startup
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: toxiproxy-config
+  namespace: resilient-relay
+data:
+  toxiproxy.json: |
+    [
+      {
+        "name": "sink",
+        "listen": "0.0.0.0:8080",
+        "upstream": "test-sink.resilient-relay.svc.cluster.local:8080"
+      },
+      {
+        "name": "raft-0",
+        "listen": "0.0.0.0:9001",
+        "upstream": "resilient-relay-0.resilient-relay.resilient-relay.svc.cluster.local:9000"
+      },
+      {
+        "name": "raft-1",
+        "listen": "0.0.0.0:9002",
+        "upstream": "resilient-relay-1.resilient-relay.resilient-relay.svc.cluster.local:9000"
+      },
+      {
+        "name": "raft-2",
+        "listen": "0.0.0.0:9003",
+        "upstream": "resilient-relay-2.resilient-relay.resilient-relay.svc.cluster.local:9000"
+      },
+      {
+        "name": "raft-3",
+        "listen": "0.0.0.0:9004",
+        "upstream": "resilient-relay-3.resilient-relay.resilient-relay.svc.cluster.local:9000"
+      },
+      {
+        "name": "raft-4",
+        "listen": "0.0.0.0:9005",
+        "upstream": "resilient-relay-4.resilient-relay.resilient-relay.svc.cluster.local:9000"
+      }
+    ]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: toxiproxy
+  namespace: resilient-relay
+  labels:
+    app.kubernetes.io/name: toxiproxy
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: toxiproxy
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: toxiproxy
+    spec:
+      containers:
+        - name: toxiproxy
+          image: ghcr.io/shopify/toxiproxy:2.9.0
+          ports:
+            - name: api
+              containerPort: 8474
+              protocol: TCP
+            - name: sink-proxy
+              containerPort: 8080
+              protocol: TCP
+            - name: raft-0
+              containerPort: 9001
+              protocol: TCP
+            - name: raft-1
+              containerPort: 9002
+              protocol: TCP
+            - name: raft-2
+              containerPort: 9003
+              protocol: TCP
+            - name: raft-3
+              containerPort: 9004
+              protocol: TCP
+            - name: raft-4
+              containerPort: 9005
+              protocol: TCP
+          args: ["-host", "0.0.0.0", "-config", "/config/toxiproxy.json"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          readinessProbe:
+            httpGet:
+              path: /version
+              port: api
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /version
+              port: api
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: toxiproxy-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: toxiproxy
+  namespace: resilient-relay
+  labels:
+    app.kubernetes.io/name: toxiproxy
+spec:
+  selector:
+    app.kubernetes.io/name: toxiproxy
+  ports:
+    - name: api
+      port: 8474
+      targetPort: api
+    - name: sink-proxy
+      port: 8080
+      targetPort: sink-proxy
+    - name: raft-0
+      port: 9001
+      targetPort: raft-0
+    - name: raft-1
+      port: 9002
+      targetPort: raft-1
+    - name: raft-2
+      port: 9003
+      targetPort: raft-2
+    - name: raft-3
+      port: 9004
+      targetPort: raft-3
+    - name: raft-4
+      port: 9005
+      targetPort: raft-4
+---
+# ConfigMap with helper scripts for common operations
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: toxiproxy-scripts
+  namespace: resilient-relay
+data:
+  add-latency.sh: |
+    #!/bin/sh
+    # Usage: add-latency.sh <latency_ms> [jitter_ms]
+    LATENCY=${1:-50}
+    JITTER=${2:-10}
+    kubectl exec -n resilient-relay deploy/toxiproxy -- \
+      /toxiproxy-cli toxic add -n latency -t latency \
+      -a latency=$LATENCY -a jitter=$JITTER sink
+    echo "Added ${LATENCY}ms latency with ${JITTER}ms jitter"
+
+  remove-latency.sh: |
+    #!/bin/sh
+    kubectl exec -n resilient-relay deploy/toxiproxy -- \
+      /toxiproxy-cli toxic remove -n latency sink 2>/dev/null || true
+    echo "Removed latency toxic"
+
+  add-bandwidth-limit.sh: |
+    #!/bin/sh
+    # Usage: add-bandwidth-limit.sh <rate_kb_per_sec>
+    RATE=${1:-100}
+    kubectl exec -n resilient-relay deploy/toxiproxy -- \
+      /toxiproxy-cli toxic add -n bandwidth -t bandwidth -a rate=$RATE sink
+    echo "Added bandwidth limit: ${RATE} KB/s"
+
+  remove-all-toxics.sh: |
+    #!/bin/sh
+    kubectl exec -n resilient-relay deploy/toxiproxy -- \
+      /toxiproxy-cli toxic remove -n latency sink 2>/dev/null || true
+    kubectl exec -n resilient-relay deploy/toxiproxy -- \
+      /toxiproxy-cli toxic remove -n bandwidth sink 2>/dev/null || true
+    kubectl exec -n resilient-relay deploy/toxiproxy -- \
+      /toxiproxy-cli toxic remove -n timeout sink 2>/dev/null || true
+    echo "Removed all toxics"
+
+  status.sh: |
+    #!/bin/sh
+    echo "=== Toxiproxy Status ==="
+    kubectl exec -n resilient-relay deploy/toxiproxy -- /toxiproxy-cli list
+    echo ""
+    echo "=== Sink Proxy Toxics ==="
+    kubectl exec -n resilient-relay deploy/toxiproxy -- /toxiproxy-cli inspect sink
