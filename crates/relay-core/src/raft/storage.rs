@@ -8,6 +8,9 @@
 //! We implement the deprecated `RaftStorage` trait and use `Adaptor` to convert it
 //! to the new sealed traits.
 
+// StorageError<NodeId> from openraft is intentionally large for diagnostic info
+#![allow(clippy::result_large_err)]
+
 use crate::config::QueueConfig;
 use crate::errors::QueueError;
 use crate::metrics::{record_snapshot_operation, values};
@@ -78,7 +81,25 @@ impl RocksRaftStorage {
         let last_applied = Self::load_last_applied(&db)?;
         let last_membership = Self::load_last_membership(&db)?;
         let log_cache = Self::load_logs(&db)?;
-        let queue_state = Self::load_queue_state(&db, queue_config)?;
+        let queue_state = Self::load_queue_state(&db, queue_config.clone())?;
+
+        // Validate storage consistency: if last_purged is None, logs should start at index 1.
+        // If logs exist but start at a higher index, the storage is corrupted (likely due to
+        // crash with sync=false losing the last_purged write). Wipe and force snapshot recovery.
+        if last_purged.is_none() && !log_cache.is_empty() {
+            let first_log_index = *log_cache.keys().next().unwrap();
+            if first_log_index > 1 {
+                tracing::warn!(
+                    first_log_index,
+                    "Inconsistent storage state: last_purged=None but logs start at index {}. \
+                     Wiping storage to force snapshot recovery from leader.",
+                    first_log_index
+                );
+                Self::wipe_all_state(&db)?;
+                // Return fresh empty storage
+                return Self::new(db, queue_config);
+            }
+        }
 
         let state = Arc::new(SharedState {
             log_cache: TokioRwLock::new(log_cache),
@@ -115,6 +136,46 @@ impl RocksRaftStorage {
         let db = rocksdb::DB::open_cf_descriptors(&opts, path, cf_descriptors).map_err(io_err)?;
 
         Ok(Arc::new(db))
+    }
+
+    /// Wipe all RAFT state from storage.
+    ///
+    /// Used to recover from inconsistent state after crash. After wiping,
+    /// the node will receive a fresh snapshot from the leader.
+    fn wipe_all_state(db: &rocksdb::DB) -> Result<(), StorageError<NodeId>> {
+        let cf = Self::get_cf(db);
+        let mut batch = rocksdb::WriteBatch::default();
+
+        // Delete all metadata keys
+        batch.delete_cf(cf, KEY_VOTE);
+        batch.delete_cf(cf, KEY_COMMITTED);
+        batch.delete_cf(cf, KEY_LAST_PURGED);
+        batch.delete_cf(cf, KEY_LAST_APPLIED);
+        batch.delete_cf(cf, KEY_LAST_MEMBERSHIP);
+        batch.delete_cf(cf, KEY_SNAPSHOT);
+        batch.delete_cf(cf, KEY_SNAPSHOT_META);
+        batch.delete_cf(cf, KEY_QUEUE_STATE);
+
+        // Delete all log entries
+        let iter = db.iterator_cf(
+            cf,
+            rocksdb::IteratorMode::From(KEY_LOG_PREFIX, rocksdb::Direction::Forward),
+        );
+        for item in iter {
+            let (key, _) = item.map_err(io_err)?;
+            if !key.starts_with(KEY_LOG_PREFIX) {
+                break;
+            }
+            batch.delete_cf(cf, &key);
+        }
+
+        // Use sync=true for the wipe to ensure it persists
+        let mut write_opts = rocksdb::WriteOptions::default();
+        write_opts.set_sync(true);
+        db.write_opt(batch, &write_opts).map_err(io_err)?;
+
+        tracing::info!("Wiped all RAFT state from storage");
+        Ok(())
     }
 
     /// Get the RAFT column family handle.
@@ -513,13 +574,45 @@ impl RaftStorage<TypeConfig> for RocksRaftStorage {
         I: IntoIterator<Item = Entry> + OptionalSend,
     {
         let mut batch = rocksdb::WriteBatch::default();
+
+        // CRITICAL: Acquire last_purged lock BEFORE cache lock to ensure atomicity.
+        // get_log_state() reads last_purged first, then cache. If we update cache first,
+        // there's a race window where get_log_state sees entries but last_purged is None.
+        // By holding last_purged write lock during the entire operation, we ensure
+        // get_log_state cannot read an inconsistent state.
+        let mut last_purged_guard = self.state.last_purged.write().await;
         let mut cache = self.state.log_cache.write().await;
 
+        // Check if cache is empty before append (this is the first batch of logs)
+        let was_empty = cache.is_empty();
+        let mut first_entry_log_id: Option<LogId> = None;
+
         for entry in entries {
+            if first_entry_log_id.is_none() {
+                first_entry_log_id = Some(*entry.get_log_id());
+            }
             let key = Self::log_key(entry.get_log_id().index);
             let data = bincode::serialize(&entry).map_err(write_err)?;
             batch.put_cf(self.cf(), key, data);
             cache.insert(entry.get_log_id().index, entry);
+        }
+
+        // If this is the first append to an empty log and entries don't start at index 1,
+        // we need to set last_purged to indicate that earlier logs are "handled" (by the
+        // leader's snapshot). This prevents OpenRaft from trying to read logs at index 0.
+        if let Some(first_log_id) = first_entry_log_id {
+            if last_purged_guard.is_none() && first_log_id.index > 1 && was_empty {
+                // Set last_purged to one before the first received log
+                let implied_purged = LogId::new(*first_log_id.committed_leader_id(), first_log_id.index - 1);
+                tracing::info!(
+                    first_log_index = first_log_id.index,
+                    "Setting implied last_purged to {} (first log received from leader starts at index > 1)",
+                    implied_purged.index
+                );
+                let purged_data = bincode::serialize(&implied_purged).map_err(write_err)?;
+                batch.put_cf(self.cf(), KEY_LAST_PURGED, purged_data);
+                *last_purged_guard = Some(implied_purged);
+            }
         }
 
         self.db
@@ -1588,6 +1681,54 @@ mod tests {
                 Some(snapshot_log_id),
                 "last_log_id should equal last_purged when no new logs exist"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_inconsistent_state_wipes_storage() {
+        // Regression test: If last_purged=None but logs start at index > 1,
+        // the storage is in an inconsistent state (likely due to crash with sync=false
+        // losing the last_purged write). Storage should detect this and wipe itself,
+        // returning fresh empty state that will be filled via snapshot from leader.
+        let temp_dir = TempDir::new().unwrap();
+        let path = temp_dir.path().to_path_buf();
+
+        // Create inconsistent state: logs starting at index 1000 but no last_purged
+        {
+            let db = RocksRaftStorage::open_db(&path).unwrap();
+            let cf = db.cf_handle(RocksRaftStorage::CF_RAFT).unwrap();
+
+            // Write logs starting at index 1000 (simulating logs that survived crash)
+            for i in 1000..1005 {
+                let entry = make_blank_entry(i, 1);
+                let key = RocksRaftStorage::log_key(i);
+                let data = bincode::serialize(&entry).unwrap();
+                db.put_cf(cf, key, data).unwrap();
+            }
+
+            // Explicitly do NOT write last_purged (simulating lost write due to crash)
+            // This creates the inconsistent state: logs at 1000+ but last_purged=None
+        }
+
+        // Reopen storage - it should detect inconsistency and wipe
+        {
+            let db = RocksRaftStorage::open_db(&path).unwrap();
+            let mut storage = RocksRaftStorage::with_defaults(db).unwrap();
+
+            // Storage should be empty after wipe (not starting at index 1000)
+            let log_state = storage.get_log_state().await.unwrap();
+            assert!(
+                log_state.last_purged_log_id.is_none(),
+                "last_purged should be None after wipe"
+            );
+            assert!(
+                log_state.last_log_id.is_none(),
+                "last_log_id should be None after wipe (logs were wiped)"
+            );
+
+            // Verify no logs exist
+            let logs = storage.try_get_log_entries(0..10000).await.unwrap();
+            assert!(logs.is_empty(), "All logs should be wiped");
         }
     }
 
