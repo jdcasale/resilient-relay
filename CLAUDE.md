@@ -2,14 +2,23 @@
 
 ## Project: Resilient Relay
 
-A RAFT-replicated message relay service for edge networks.
+A RAFT-replicated message relay service.
 
 ## What It Does
 
-- N nodes (typically 3) form a RAFT cluster
-- Each node listens to lossy message sources
-- Deduplicates messages and produces a reliable, ordered stream
-- Designed for edge environments with intermittent connectivity
+The problem this is designed to solve is roughly that you have:
+- You have (a) message source(s) with no memory/replay capacity that can be listened to from multiple hosts.
+  - e.g. a network traffic tap
+- You want to forward messages from that source to some other service
+  - e.g. a kafka queue 
+- You want this relay to be highly-available
+  - upgrades do not interrupt service/drop messages
+  - individual node failures do not interrupt service/drop messages
+- You want to be absolutely sure that you don't drop any messages ever
+- You want to be pretty sure* that you deliver all messages at most once
+  - *But not (yet) like financial-transaction sure. For this, the remote consumer needs to either be idempotent
+    or needs to implement two-phase commit. I haven't gotten around to those yet.
+
 
 ## Architecture
 
