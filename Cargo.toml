@@ -1,0 +1,92 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/proto",
+    "crates/relay-core",
+    "crates/resilient-relay",
+    "crates/simulation",
+    "crates/test-sink",
+    "crates/verification-sink",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+# Async runtime
+tokio = { version = "1", features = ["full"] }
+tokio-stream = "0.1"
+futures = "0.3"
+
+# gRPC
+tonic = "0.12"
+tonic-build = "0.12"
+prost = "0.13"
+prost-types = "0.13"
+
+# RAFT consensus
+openraft = { version = "0.9", features = ["serde"] }
+
+# Storage - 0.23+ required for rocksdb 10.x compatibility
+rocksdb = "0.23"
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+bincode = "1"
+
+# Compression
+zstd = "0.13"
+
+# Hashing
+sha2 = "0.10"
+hex = "0.4"
+
+# Testing
+turmoil = "0.6"
+tempfile = "3"
+
+# Errors
+thiserror = "2"
+anyhow = "1"
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Async traits
+async-trait = "0.1"
+
+# Utilities
+bytes = "1"
+parking_lot = "0.12"
+chrono = "0.4"
+rand = "0.8"
+
+# Hyper for turmoil gRPC
+hyper = "1"
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+tower = "0.5"
+
+# CLI
+clap = { version = "4", features = ["derive"] }
+
+# HTTP server for health checks
+actix-web = "4"
+actix-rt = "2"
+reqwest = { version = "0.12", features = ["json"] }
+
+# Metrics
+metrics = "0.24"
+metrics-exporter-prometheus = "0.16"
+metrics-process = "2.3"
+metrics-helper-macros = { git = "https://github.com/jdcasale/metrics-helper", branch = "develop", features = ["metrics"] }
+
+# Memory allocator with profiling
+tikv-jemallocator = { version = "0.6", features = ["profiling", "unprefixed_malloc_on_supported_platforms"] }
+tikv-jemalloc-sys = { version = "0.6", features = ["profiling", "unprefixed_malloc_on_supported_platforms"] }
+tikv-jemalloc-ctl = { version = "0.6", features = ["stats"] }

@@ -1,0 +1,16 @@
+.idea/
+target/**/*
+result-docker
+result
+result-image
+result-image.tar.gz
+resilient-relay-binary
+resilient-relay-image.tar.gz
+resilient-relay-new.tar.gz
+*.svg
+*.gz
+keys
+
+# Test artifacts (RocksDB data from tests)
+**/data/buffer/
+**/data/raft/
