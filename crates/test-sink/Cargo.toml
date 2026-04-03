@@ -1,0 +1,33 @@
+[package]
+name = "test-sink"
+version = "0.1.0"
+edition = "2021"
+description = "Test sink service for resilient-relay"
+
+[[bin]]
+name = "test-sink"
+path = "src/main.rs"
+
+[dependencies]
+# gRPC
+tonic = "0.12"
+tonic-health = "0.12"
+prost = "0.13"
+prost-types = "0.13"
+
+# Async runtime
+tokio = { version = "1", features = ["full"] }
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# CLI
+clap = { version = "4", features = ["derive"] }
+
+# Metrics
+metrics = "0.24"
+metrics-exporter-prometheus = "0.16"
+
+# Proto definitions
+resilient-relay-proto = { path = "../proto" }
