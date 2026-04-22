@@ -1,0 +1,28 @@
+[package]
+name = "resilient-relay-types"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["metrics"]
+metrics = []
+
+[dependencies]
+# Serialization
+serde.workspace = true
+
+# Hashing (blake3 is ~10x faster than SHA-256)
+blake3 = "1.5"
+
+# Errors
+thiserror.workspace = true
+
+# Metrics
+metrics.workspace = true
+
+# Utilities
+parking_lot.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -10,6 +10,11 @@ metrics = []
 
 [dependencies]
 resilient-relay-proto = { path = "../proto" }
+resilient-relay-types = { path = "../relay-types" }
+resilient-relay-source = { path = "../relay-source" }
+resilient-relay-sink = { path = "../relay-sink" }
+resilient-relay-buffer = { path = "../relay-buffer" }
+resilient-relay-raft = { path = "../relay-raft" }
 
 # Async
 tokio.workspace = true

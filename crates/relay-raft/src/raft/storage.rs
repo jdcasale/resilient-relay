@@ -11,9 +11,9 @@
 // StorageError<NodeId> from openraft is intentionally large for diagnostic info
 #![allow(clippy::result_large_err)]
 
-use crate::config::QueueConfig;
-use crate::errors::QueueError;
-use crate::metrics::{record_snapshot_operation, values};
+use resilient_relay_types::config::QueueConfig;
+use resilient_relay_types::errors::QueueError;
+use resilient_relay_types::metrics::{record_snapshot_operation, values};
 use crate::queue::QueueState;
 use crate::raft::types::*;
 use metrics::histogram;
@@ -709,7 +709,7 @@ impl RaftStorage<TypeConfig> for RocksRaftStorage {
             *self.state.last_applied.write().await = Some(log_id);
         }
 
-        histogram!(crate::metrics::names::STORAGE_APPLY_DURATION_SECONDS)
+        histogram!(resilient_relay_types::metrics::names::STORAGE_APPLY_DURATION_SECONDS)
             .record(start.elapsed().as_secs_f64());
 
         Ok(responses)
@@ -947,7 +947,7 @@ mod tests {
             payload: None,
             received_at: None,
             source_environment: "test".to_string(),
-            content_hash: crate::hash::ContentHash::compute("test/type", b"hello").to_vec(),
+            content_hash: resilient_relay_types::hash::ContentHash::compute("test/type", b"hello").to_vec(),
             source_host: "host-1".to_string(),
         }
         .into();
@@ -968,7 +968,7 @@ mod tests {
     async fn test_apply_duplicate_rejected() {
         let (_dir, storage) = create_test_storage();
 
-        let hash = crate::hash::ContentHash::compute("test/type", b"hello").to_vec();
+        let hash = resilient_relay_types::hash::ContentHash::compute("test/type", b"hello").to_vec();
 
         let msg1: SerializableRelayMessage = resilient_relay_proto::RelayMessage {
             type_url: "test/type".to_string(),
@@ -1008,7 +1008,7 @@ mod tests {
             payload: None,
             received_at: None,
             source_environment: "test".to_string(),
-            content_hash: crate::hash::ContentHash::compute("test/type", b"hello").to_vec(),
+            content_hash: resilient_relay_types::hash::ContentHash::compute("test/type", b"hello").to_vec(),
             source_host: "host-1".to_string(),
         }
         .into();
@@ -1040,7 +1040,7 @@ mod tests {
             payload: None,
             received_at: None,
             source_environment: "test".to_string(),
-            content_hash: crate::hash::ContentHash::compute("test/type", content).to_vec(),
+            content_hash: resilient_relay_types::hash::ContentHash::compute("test/type", content).to_vec(),
             source_host: host.to_string(),
         }
         .into()

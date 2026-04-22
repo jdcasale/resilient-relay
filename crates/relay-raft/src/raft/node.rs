@@ -2,8 +2,8 @@
 //!
 //! This module provides a user-friendly API for interacting with the RAFT cluster.
 
-use crate::config::QueueConfig;
-use crate::source::ClusterInfo;
+use resilient_relay_types::config::QueueConfig;
+use resilient_relay_source::ClusterInfo;
 use crate::queue::QueueState;
 use crate::raft::network::{ForwardError, Forwarder, GrpcForwarder, GrpcNetworkFactory};
 use crate::raft::storage::RocksRaftStorage;
@@ -694,7 +694,7 @@ mod tests {
             payload: None,
             received_at: None,
             source_environment: "test".to_string(),
-            content_hash: crate::hash::ContentHash::compute("test/type", b"hello").to_vec(),
+            content_hash: resilient_relay_types::hash::ContentHash::compute("test/type", b"hello").to_vec(),
             source_host: "host-1".to_string(),
         };
 
@@ -719,7 +719,7 @@ mod tests {
         node.wait_for_leader(std::time::Duration::from_secs(5))
             .await;
 
-        let hash = crate::hash::ContentHash::compute("test/type", b"hello").to_vec();
+        let hash = resilient_relay_types::hash::ContentHash::compute("test/type", b"hello").to_vec();
 
         let msg1 = RelayMessage {
             type_url: "test/type".to_string(),
@@ -782,8 +782,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_partition_config_with_raft_cluster_info() {
-        use crate::source::PartitionConfig;
-        use crate::ContentHash;
+        use resilient_relay_source::PartitionConfig;
+        use resilient_relay_types::ContentHash;
 
         let temp_dir = TempDir::new().unwrap();
         let config =

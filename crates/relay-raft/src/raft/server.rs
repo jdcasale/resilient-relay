@@ -2,7 +2,7 @@
 //!
 //! This module provides the server-side implementation of the RAFT RPC service.
 
-use crate::metrics::{record_raft_rpc, values};
+use resilient_relay_types::metrics::{record_raft_rpc, values};
 use crate::raft::types::{
     AppendEntriesRequest, BatchItemResult, Command, InstallSnapshotRequest, Node, NodeId, Raft,
     Response, SerializableRelayMessage, VoteRequest,

@@ -15,8 +15,8 @@
 //! - Our oldest buffered message is safely committed to RAFT, AND
 //! - Other nodes have had time to drain their buffers too
 
-use crate::buffer::OldestMessageInfo;
-use crate::hash::ContentHash;
+use resilient_relay_buffer::OldestMessageInfo;
+use resilient_relay_types::hash::ContentHash;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -280,9 +280,9 @@ pub trait BufferInfoSource {
 }
 
 // Implement for LocalBuffer
-impl BufferInfoSource for crate::buffer::LocalBuffer {
+impl BufferInfoSource for resilient_relay_buffer::LocalBuffer {
     fn oldest_message_info(&self) -> Option<OldestMessageInfo> {
-        crate::buffer::LocalBuffer::oldest_message_info(self)
+        resilient_relay_buffer::LocalBuffer::oldest_message_info(self)
     }
 }
 

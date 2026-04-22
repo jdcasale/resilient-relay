@@ -1,30 +1,15 @@
-//! Core library for the resilient-relay service.
+//! Core orchestration library for the resilient-relay service.
 //!
-//! This crate provides:
-//! - `MessageSource` trait for reading messages from network producers
-//! - `RelaySink` trait for sending messages to remote gRPC services
-//! - RAFT-replicated queue with content-hash deduplication
-//! - Leader consumption loop for reliable message relay
+//! This crate provides the [`RelayService`] which ties together the focused
+//! sub-crates into a complete relay pipeline:
 //!
-//! # Architecture
+//! - **`resilient-relay-types`** — Shared types, errors, config, metrics
+//! - **`resilient-relay-source`** — Message source abstractions
+//! - **`resilient-relay-sink`** — Relay sink and transaction log abstractions
+//! - **`resilient-relay-buffer`** — Local message buffering (in-memory / RocksDB)
+//! - **`resilient-relay-raft`** — RAFT consensus, storage, and queue state machine
 //!
-//! The resilient-relay service receives messages from a network producer (via
-//! `MessageSource`), deduplicates them using content-hash based detection,
-//! and reliably relays them to a remote gRPC service.
-//!
-//! ## Deduplication
-//!
-//! Since the network producer has no lookback window and may deliver the same
-//! message to multiple hosts, we use content-hash based deduplication. Each
-//! message's content is hashed, and duplicate hashes are rejected. This state
-//! is replicated via RAFT to ensure all nodes agree on what's been seen.
-//!
-//! ## High Availability
-//!
-//! The RAFT consensus ensures:
-//! - Messages are replicated to a majority before being considered enqueued
-//! - Only the leader consumes and relays messages
-//! - On leader failure, a new leader takes over seamlessly
+//! All sub-crate modules are re-exported here for backward compatibility.
 
 pub mod batch_sizing;
 pub mod buffer;
